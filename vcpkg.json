@@ -1,0 +1,7 @@
+{
+  "name": "protospid",
+  "version-string": "0.1.0",
+  "description": "A shared language to be used by ini-based configs for SKSE mods.",
+  "license": "MIT",
+  "builtin-baseline": "ee12231b20c95013c6638d845d04c91559a1d1ff"
+}
