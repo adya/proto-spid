@@ -2,14 +2,6 @@
 
 namespace protospid::utils
 {
-	namespace
-	{
-		bool same_letter(char a, char b)
-		{
-			return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
-		}
-	}
-
 	std::string one_of(const std::vector<std::string>& items)
 	{
 		std::string out;
@@ -26,11 +18,6 @@ namespace protospid::utils
 		std::string out(text);
 		std::ranges::transform(out, out.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 		return out;
-	}
-
-	bool iequals(std::string_view a, std::string_view b)
-	{
-		return std::ranges::equal(a, b, same_letter);
 	}
 
 	bool iends_with(std::string_view text, std::string_view suffix)

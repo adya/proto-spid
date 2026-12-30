@@ -19,16 +19,14 @@ namespace protospid::tests
 	using plugin = token::plugin;
 	using form_ref = token::form_ref;
 	using ref = token::ref;
-	using range = token::range;
-	using function = token::function;
 	using group = token::group;
-	using block = token::block;
+	using expansion = token::expansion;
 	using symbol = token::symbol;
 
 	/// The tokens of a declaration before its `=`: the header.
 	inline std::span<const parser::token> header_of(const parser::item& i)
 	{
-		const auto equal = std::ranges::find_if(i.contents, [](const parser::token& t) { return t.is_symbol(lexer::token::equal); });
+		const auto equal = std::ranges::find_if(i.contents, [](const parser::token& t) { return t.is_symbol(lexer::token::assign); });
 		return { i.contents.data(), static_cast<std::size_t>(equal - i.contents.begin()) };
 	}
 

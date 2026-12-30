@@ -5,7 +5,7 @@ namespace protospid::parser_detail
 {
 	std::vector<checked_item> parse_items::operator()(std::vector<checked_item> items, file_context& context) const
 	{
-		// The first token of a declaration has no space before it, wherever it ends up nested: a function's name or a range's left end.
+		// The first token of a declaration has no space before it, wherever it ends up nested: a function's name.
 		context.edit<entry_list>([&](entry_list& all) {
 			for (const auto& item : items) {
 				if (item.kind_ == item::kind::declaration)

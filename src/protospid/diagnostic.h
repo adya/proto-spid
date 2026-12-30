@@ -37,7 +37,6 @@ namespace protospid
 
 			parser_unknown_character,
 			parser_invalid_number,
-			parser_invalid_range,
 			parser_invalid_form_ref,
 			parser_invalid_ref,
 			parser_unclosed_bracket,
@@ -52,6 +51,28 @@ namespace protospid
 			loader_folder_unreadable,
 
 			pipeline_stage_failed,
+
+			syntax_unknown_declaration,
+			syntax_wrong_header,
+			syntax_unexpected,
+			syntax_missing_operand,
+			syntax_empty_item,
+			syntax_unknown_function,
+			syntax_argument_count,
+			syntax_chained_comparison,
+			syntax_not_comparable,
+			syntax_needs_comparison,
+			syntax_unused_math,
+			syntax_logic_in_math,
+			syntax_empty_expansion,
+			syntax_expansion_not_allowed,
+			syntax_expansion_content,
+			syntax_expansion_nesting,
+			syntax_not_repeatable,
+			syntax_wrong_modifier,
+			syntax_bare_function,
+			syntax_not_a_condition,
+			syntax_ambiguous_term,  // warning
 
 			/// Codes of a mod start here, see `mod_code`.
 			first_mod_code = 1000,
@@ -74,6 +95,16 @@ namespace protospid
 		/// Line 0 is no location: the diagnostic is about a file or a folder, not about a place in it.
 		bool has_location() const noexcept { return location.line() != 0; }
 
+		/// The reverse of `mod_code`: the mod's code, or `nullopt` for one of the pipeline's own diagnostics.
+		template <class E>
+			requires std::is_enum_v<E>
+		std::optional<E> mod_code_as() const noexcept
+		{
+			if (code_ < code::first_mod_code)
+				return std::nullopt;
+			return static_cast<E>(static_cast<std::uint16_t>(code_) - static_cast<std::uint16_t>(code::first_mod_code));
+		}
+
 		static diagnostic preprocessor_unknown_directive(const lexer::token& tok);
 		static diagnostic preprocessor_unexpected_endif(const lexer::token& tok);
 		static diagnostic preprocessor_unexpected_else(const lexer::token& tok);
@@ -95,7 +126,6 @@ namespace protospid
 
 		static diagnostic parser_unknown_character(const lexer::token& tok);
 		static diagnostic parser_invalid_number(std::string_view reason, const lexer::token& tok);
-		static diagnostic parser_invalid_range(std::string_view reason, const lexer::token& tok);
 		static diagnostic parser_invalid_form_ref(std::string_view reason, const lexer::token& tok);
 		static diagnostic parser_invalid_ref(std::string_view reason, const lexer::token& tok);
 		static diagnostic parser_invalid_ref(std::string_view reason, const parser::token& tok);
@@ -111,6 +141,29 @@ namespace protospid
 		static diagnostic loader_folder_unreadable(std::string_view path, std::string_view reason);
 
 		static diagnostic pipeline_stage_failed(std::string_view reason);
+
+		static diagnostic syntax_unknown_declaration(std::string_view name, const lexer::location& at);
+		static diagnostic syntax_wrong_header(std::string_view name, std::string_view expected, const lexer::location& at);
+		static diagnostic syntax_unexpected(std::string_view text, const lexer::location& at);
+		static diagnostic syntax_missing_operand(const lexer::location& at);
+		static diagnostic syntax_empty_item(const lexer::location& at);
+		static diagnostic syntax_unknown_function(std::string_view name, const lexer::location& at);
+		static diagnostic syntax_argument_count(std::string_view name, std::string_view expected, std::size_t got, const lexer::location& at);
+		static diagnostic syntax_chained_comparison(const lexer::location& at);
+		static diagnostic syntax_not_comparable(std::string_view name, const lexer::location& at);
+		static diagnostic syntax_equality_only(std::string_view name, const lexer::location& at);
+		static diagnostic syntax_needs_comparison(std::string_view name, const lexer::location& at);
+		static diagnostic syntax_unused_math(const lexer::location& at);
+		static diagnostic syntax_logic_in_math(const lexer::location& at);
+		static diagnostic syntax_empty_expansion(const lexer::location& at);
+		static diagnostic syntax_expansion_not_allowed(std::string_view reason, const lexer::location& at);
+		static diagnostic syntax_expansion_content(std::string_view reason, const lexer::location& at);
+		static diagnostic syntax_expansion_nesting(const lexer::location& at);
+		static diagnostic syntax_not_repeatable(std::string_view name, const lexer::location& at);
+		static diagnostic syntax_wrong_modifier(std::string_view reason, const lexer::location& at);
+		static diagnostic syntax_bare_function(std::string_view name, const lexer::location& at);
+		static diagnostic syntax_not_a_condition(std::string_view text, const lexer::location& at);
+		static diagnostic syntax_ambiguous_term(std::string_view name, const lexer::location& at);
 	};
 
 	/// One line of a rendered diagnostic, to be logged at the level of `severity`.

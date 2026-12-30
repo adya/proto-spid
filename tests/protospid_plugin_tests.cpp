@@ -33,13 +33,11 @@ namespace
 			return std::format("{}:{}", v->quoted ? "pq" : "p", v->name);
 		if (const auto* v = t.as<form_ref>())
 			return v->owner ? std::format("f:{:#x}~{}", v->id, v->owner->name) : std::format("f:{:#x}", v->id);
-		if (const auto* v = t.as<range>())
-			return std::format("<{}..{}>", v->from ? dump(*v->from) : "", v->to ? dump(*v->to) : "");
-		if (const auto* v = t.as<function>())
+		if (const auto* v = t.as<token::function>())
 			return std::format("{}({})", dump(*v->name), dump(v->args));
 		if (const auto* v = t.as<group>())
 			return std::format("({})", dump(v->contents));
-		if (const auto* v = t.as<block>())
+		if (const auto* v = t.as<expansion>())
 			return std::format("{{{}}}", dump(v->contents));
 		if (t.is<symbol>())
 			return std::format("'{}'", t.start.value);
@@ -53,7 +51,7 @@ namespace
 	{
 		const std::string text = "K = " + std::string{ source };
 		const auto        parsed = protospid_parse(text, options);
-		const auto* declared = parsed.out.items.empty() ? nullptr : &parsed.out.items.front();
+		const auto*       declared = parsed.out.items.empty() ? nullptr : &parsed.out.items.front();
 		return declared && declared->is_declaration() && !declared->malformed ? dump(body_of(*declared)) : "!";
 	}
 
@@ -164,13 +162,9 @@ TEST(a_name_stops_at_brackets)
 	REQUIRE(d("{Mod.esp}") == "{p:Mod.esp}");
 }
 
-TEST(a_name_stops_at_a_range)
+TEST(a_name_stops_at_two_dots)
 {
-	REQUIRE(errors("A.esp..B") == codes{ code::parser_invalid_range });
-	REQUIRE(errors("B..A.esp") == codes{ code::parser_invalid_range });
-	REQUIRE(d("A.esp..B.esp") == "!");
-	REQUIRE(errors("A.esp..") == codes{ code::parser_invalid_range });
-	REQUIRE(errors("..A.esp.esp") == codes{ code::parser_invalid_range });
+	REQUIRE(d("A.esp..B") == "p:A.esp '.' '.' w:B");
 }
 
 TEST(extensions_are_configurable)

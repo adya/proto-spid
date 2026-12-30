@@ -100,13 +100,22 @@ namespace protospid
 			}
 
 			/// Creates a token at the current position.
-			/// Call this for single-character tokens.
-			void build_in_place(token::type type)
+			/// Call this for tokens of a fixed length.
+			void build_in_place(token::type type, std::size_t length = 1)
 			{
 				build();  // build any pending token.
-				tokens.emplace_back(type, cur.source.substr(cur.pos, 1), token::flags::none, location{ cur.pos, cur.line, cur.col });
+				tokens.emplace_back(type, cur.source.substr(cur.pos, length), token::flags::none, location{ cur.pos, cur.line, cur.col });
 				reset();
-				cur.advance();
+				while (length-- > 0) cur.advance();
+			}
+
+			/// Creates `with_equal` if the character at the current position is followed by `=`, and `alone` otherwise.
+			void build_operator(token::type alone, token::type with_equal)
+			{
+				if (cur.peek(1) == '=')
+					build_in_place(with_equal, 2);
+				else
+					build_in_place(alone);
 			}
 
 			/// Emits a single Comment token spanning the current position (the comment marker) through the end of the line.
@@ -334,7 +343,7 @@ namespace protospid
 					token.build_in_place(token::plus);
 					break;
 				case '=':
-					token.build_in_place(token::equal);
+					token.build_operator(token::assign, token::equals);
 					break;
 				case '*':
 					token.build_in_place(token::asterisk);
@@ -373,10 +382,13 @@ namespace protospid
 					token.build_in_place(token::is_at);
 					break;
 				case '<':
-					token.build_in_place(token::less);
+					token.build_operator(token::less, token::less_equal);
 					break;
 				case '>':
-					token.build_in_place(token::greater);
+					token.build_operator(token::greater, token::greater_equal);
+					break;
+				case '&':
+					token.build_in_place(token::and_);
 					break;
 				case ':':
 					token.build_in_place(token::colon);

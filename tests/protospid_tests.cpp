@@ -42,14 +42,16 @@ namespace
 			return v->owner ? std::format("f:{:#x}~{}", v->id, v->owner->name) : std::format("f:{:#x}", v->id);
 		if (const auto* v = t.as<ref>())
 			return v->scope ? std::format("${}@{}", v->name.text, v->scope->text) : std::format("${}", v->name.text);
-		if (const auto* v = t.as<range>())
-			return std::format("<{}..{}>", v->from ? dump(*v->from) : "", v->to ? dump(*v->to) : "");
-		if (const auto* v = t.as<function>())
+		if (const auto* v = t.as<token::function>())
 			return std::format("{}({})", dump(*v->name), dump(v->args));
 		if (const auto* v = t.as<group>())
 			return std::format("({})", dump(v->contents));
-		if (const auto* v = t.as<block>())
+		if (const auto* v = t.as<expansion>())
 			return std::format("{{{}}}", dump(v->contents));
+		if (const auto* v = t.as<token::expanding_name>())
+			return std::format("name[{}]", dump(v->pieces));
+		if (const auto* v = t.as<token::expanding_form_ref>())
+			return std::format("{{{}}}~{}", dump(v->ids.contents), v->owner.name);
 		if (t.is<symbol>())
 			return std::format("'{}'", t.start.value);
 		return "!";
@@ -82,11 +84,11 @@ namespace
 	}
 
 	/// The body of `K = source`, or "!" when its declaration is malformed.
-	std::string body(std::string_view source, const protospid::parser::options& options = {})
+	std::string read_body(std::string_view source, const protospid::parser::options& options = {})
 	{
 		const std::string text = "K = " + std::string{ source };
 		const auto        parsed = protospid_parse(text, options);
-		const auto* declared = parsed.out.items.empty() ? nullptr : &parsed.out.items.front();
+		const auto*       declared = parsed.out.items.empty() ? nullptr : &parsed.out.items.front();
 		return declared && declared->is_declaration() && !declared->malformed ? dump(body_of(*declared)) : "!";
 	}
 
@@ -109,10 +111,10 @@ namespace
 
 TEST(words)
 {
-	REQUIRE(body("Foo") == "w:Foo");
-	REQUIRE(body(R"("a b")") == "q:a b");
-	REQUIRE(body(R"("x\"y")") == R"(q:x"y)");
-	REQUIRE(body("'it''s'") == "q:it q:s");
+	REQUIRE(read_body("Foo") == "w:Foo");
+	REQUIRE(read_body(R"("a b")") == "q:a b");
+	REQUIRE(read_body(R"("x\"y")") == R"(q:x"y)");
+	REQUIRE(read_body("'it''s'") == "q:it q:s");
 }
 
 TEST(words_get_a_hex_value_when_all_digits_are_hex)
@@ -130,19 +132,19 @@ TEST(words_get_a_hex_value_when_all_digits_are_hex)
 
 TEST(an_integer_glues_to_the_word_right_after_it)
 {
-	REQUIRE(body("3rdPerson") == "w:3rdPerson");
-	REQUIRE(body("1A2B") == "w:1A2B");
-	REQUIRE(body("1e5") == "w:1e5");
-	REQUIRE(body("3 rdPerson") == "n:3 w:rdPerson");
-	REQUIRE(body("1.5x") == "n:1.5 w:x");
+	REQUIRE(read_body("3rdPerson") == "w:3rdPerson");
+	REQUIRE(read_body("1A2B") == "w:1A2B");
+	REQUIRE(read_body("1e5") == "w:1e5");
+	REQUIRE(read_body("3 rdPerson") == "n:3 w:rdPerson");
+	REQUIRE(read_body("1.5x") == "n:1.5 w:x");
 }
 
 TEST(numbers)
 {
-	REQUIRE(body("12") == "n:12");
-	REQUIRE(body("007") == "n:7");
-	REQUIRE(body("1.5") == "n:1.5");
-	REQUIRE(body(".5") == "n:0.5");
+	REQUIRE(read_body("12") == "n:12");
+	REQUIRE(read_body("007") == "n:7");
+	REQUIRE(read_body("1.5") == "n:1.5");
+	REQUIRE(read_body(".5") == "n:0.5");
 
 	const auto parsed = protospid_parse("K = 12 1.5");
 	const auto body_tokens = body_of(parsed.out.items.at(0));
@@ -152,16 +154,16 @@ TEST(numbers)
 
 TEST(an_integer_that_does_not_fit_is_an_error)
 {
-	REQUIRE(body("99999999999999999999") == "!");
+	REQUIRE(read_body("99999999999999999999") == "!");
 	REQUIRE(body_errors("99999999999999999999") == codes{ code::parser_invalid_number });
 }
 
 TEST(symbols)
 {
-	REQUIRE(body("A|B, C+D-E*F%!/<>:@") == "w:A '|' w:B ',' w:C '+' w:D '-' w:E '*' w:F '%' '!' '/' '<' '>' ':' '@'");
-	REQUIRE(body("A.B") == "w:A '.' w:B");
-	REQUIRE(body(". .") == "'.' '.'");
-	REQUIRE(body("A\\B") == "w:A '\\' w:B");
+	REQUIRE(read_body("A|B, C+D-E*F%!/<>:@") == "w:A '|' w:B ',' w:C '+' w:D '-' w:E '*' w:F '%' '!' '/' '<' '>' ':' '@'");
+	REQUIRE(read_body("A.B") == "w:A '.' w:B");
+	REQUIRE(read_body(". .") == "'.' '.'");
+	REQUIRE(read_body("A\\B") == "w:A '\\' w:B");
 }
 
 TEST(a_stray_quote_is_a_symbol)
@@ -175,17 +177,17 @@ TEST(a_stray_quote_is_a_symbol)
 
 TEST(an_unknown_character_is_an_error)
 {
-	REQUIRE(body("Foo^bar") == "!");
+	REQUIRE(read_body("Foo^bar") == "!");
 	REQUIRE(body_errors("Foo^bar") == codes{ code::parser_unknown_character });
-	REQUIRE(body(R"("Foo^bar")") == "q:Foo^bar");
+	REQUIRE(read_body(R"("Foo^bar")") == "q:Foo^bar");
 }
 
 TEST(a_ref)
 {
-	REQUIRE(body("$x") == "$x");
-	REQUIRE(body("$x@here") == "$x@here");
-	REQUIRE(body(R"($"my ref"@"my scope")") == "$my ref@my scope");
-	REQUIRE(body("$x @here") == "$x '@' w:here");
+	REQUIRE(read_body("$x") == "$x");
+	REQUIRE(read_body("$x@here") == "$x@here");
+	REQUIRE(read_body(R"($"my ref"@"my scope")") == "$my ref@my scope");
+	REQUIRE(read_body("$x @here") == "$x '@' w:here");
 }
 
 TEST(a_ref_needs_adjacent_words)
@@ -207,15 +209,15 @@ TEST(a_ref_cannot_name_a_function)
 
 TEST(a_form_ref)
 {
-	REQUIRE(body("0x1234") == "f:0x1234");
-	REQUIRE(body("0X1F") == "f:0x1f");
-	REQUIRE(body("0x1234~Mod.esp") == "f:0x1234~Mod.esp");
-	REQUIRE(body("1234~Mod.esp") == "f:0x1234~Mod.esp");
-	REQUIRE(body("ABC~Mod.esp") == "f:0xabc~Mod.esp");
-	REQUIRE(body("Dead~Mod.esp") == "f:0xdead~Mod.esp");
-	REQUIRE(body("1A2B~Mod.esp") == "f:0x1a2b~Mod.esp");
-	REQUIRE(body(R"(0x1~"My Mod.esp")") == "f:0x1~My Mod.esp");
-	REQUIRE(body("0x00000001~Mod.esp") == "f:0x1~Mod.esp");
+	REQUIRE(read_body("0x1234") == "f:0x1234");
+	REQUIRE(read_body("0X1F") == "f:0x1f");
+	REQUIRE(read_body("0x1234~Mod.esp") == "f:0x1234~Mod.esp");
+	REQUIRE(read_body("1234~Mod.esp") == "f:0x1234~Mod.esp");
+	REQUIRE(read_body("ABC~Mod.esp") == "f:0xabc~Mod.esp");
+	REQUIRE(read_body("Dead~Mod.esp") == "f:0xdead~Mod.esp");
+	REQUIRE(read_body("1A2B~Mod.esp") == "f:0x1a2b~Mod.esp");
+	REQUIRE(read_body(R"(0x1~"My Mod.esp")") == "f:0x1~My Mod.esp");
+	REQUIRE(read_body("0x00000001~Mod.esp") == "f:0x1~Mod.esp");
 }
 
 TEST(a_form_ref_must_fit_32_bits)
@@ -223,7 +225,7 @@ TEST(a_form_ref_must_fit_32_bits)
 	REQUIRE(body_errors("0x123456789") == codes{ code::parser_invalid_form_ref });
 	REQUIRE(body_errors("123456789~Mod.esp") == codes{ code::parser_invalid_form_ref });
 	REQUIRE(body_errors("0xFFFFFFFF") == codes{ code::parser_invalid_form_ref });
-	REQUIRE(body("0xFFFFFFFE") == "f:0xfffffffe");
+	REQUIRE(read_body("0xFFFFFFFE") == "f:0xfffffffe");
 }
 
 TEST(a_tilde_needs_a_hex_id_and_a_plugin)
@@ -243,10 +245,10 @@ TEST(lenient_plugins_forward_the_tokens_after_the_tilde)
 	protospid::parser::options lenient;
 	lenient.lenient_plugins = true;
 
-	REQUIRE(body("0x1~My Mod.esp", lenient) == "f:0x1 '~' w:My p:Mod.esp");
+	REQUIRE(read_body("0x1~My Mod.esp", lenient) == "f:0x1 '~' w:My p:Mod.esp");
 	REQUIRE(body_errors("0x1~My Mod.esp", lenient).empty());
-	REQUIRE(body("0x1~Mod.esp", lenient) == "f:0x1~Mod.esp");
-	REQUIRE(body("0x1~My-Mod.esp", lenient) == "f:0x1 '~' w:My '-' p:Mod.esp");
+	REQUIRE(read_body("0x1~Mod.esp", lenient) == "f:0x1~Mod.esp");
+	REQUIRE(read_body("0x1~My-Mod.esp", lenient) == "f:0x1 '~' w:My '-' p:Mod.esp");
 }
 
 TEST(lenient_plugins_keep_the_other_tilde_errors)
@@ -260,51 +262,9 @@ TEST(lenient_plugins_keep_the_other_tilde_errors)
 	REQUIRE(body_errors("123456789~My Mod", lenient) == codes{ code::parser_invalid_form_ref });
 }
 
-// ------------------------------------------------------------------- ranges
-
-TEST(a_range)
-{
-	REQUIRE(body("Armsman20..") == "<w:Armsman20..>");
-	REQUIRE(body("..Armsman40") == "<..w:Armsman40>");
-	REQUIRE(body("A..B") == "<w:A..w:B>");
-	REQUIRE(body("0x10..0x20") == "<f:0x10..f:0x20>");
-	REQUIRE(body("0x10..0x805") == "<f:0x10..f:0x805>");
-	REQUIRE(body("A..0x20") == "<w:A..f:0x20>");
-	REQUIRE(body("0x1~A.esp..0x9~B.esp") == "<f:0x1~A.esp..f:0x9~B.esp>");
-	REQUIRE(body("Level(5)..Level(10)") == "<w:Level(n:5)..w:Level(n:10)>");
-	REQUIRE(body("..Armsman40") == "<..w:Armsman40>");
-}
-
-TEST(a_range_does_not_take_numbers_or_groups)
-{
-	REQUIRE(body_errors("1..5") == codes{ code::parser_invalid_range });
-	REQUIRE(body_errors("..5") == codes{ code::parser_invalid_range });
-	REQUIRE(body_errors("5..") == codes{ code::parser_invalid_range });
-	REQUIRE(body_errors("A..5") == codes{ code::parser_invalid_range });
-	REQUIRE(body("(A)..(B)") == "!");
-}
-
-TEST(a_range_next_to_anything_but_a_value_or_a_space_is_an_error)
-{
-	for (const auto* source : { "1..B", "$a..B", "A..$b", "(x)..B", "A..(x)", "..(x)", "{x}..B", "A..{x}", "A..%", "-..B" })
-		REQUIRE(body_errors(source) == codes{ code::parser_invalid_range });
-}
-
-TEST(a_range_may_touch_commas_and_brackets)
-{
-	REQUIRE(body("f(A..,..B)") == "w:f(<w:A..> ',' <..w:B>)");
-	REQUIRE(body("{..B}") == "{<..w:B>}");
-}
-
-TEST(a_function_name_is_only_what_touches_the_bracket)
-{
-	REQUIRE(body_errors("f A..(x)") == codes{ code::parser_invalid_range });
-	REQUIRE(body_errors("$r A..(x)") == codes{ code::parser_invalid_range });
-}
-
 TEST(a_declaration_cannot_start_after_a_group_that_spans_lines)
 {
-	for (const auto* source : { "A = f(\n x) B = 2", "A = f(x,\n y) >= 5" }) {
+	for (const auto* source : { "A = f(\n x) B = 2", "A = f(x,\n y) z = 5" }) {
 		const auto parsed = protospid_parse(source);
 		REQUIRE(parsed.out.items.size() == 2);
 		REQUIRE_FALSE(parsed.out.items[0].malformed);
@@ -314,50 +274,26 @@ TEST(a_declaration_cannot_start_after_a_group_that_spans_lines)
 	}
 }
 
-TEST(lenient_plugins_do_not_excuse_a_range)
-{
-	const auto parsed = protospid_parse("K = A..0x1~My Mod.esp", { .lenient_plugins = true });
-	REQUIRE(parsed.out.items.at(0).malformed);
-}
-
-TEST(a_range_takes_only_the_values_next_to_it)
-{
-	REQUIRE(body("A ..B") == "w:A <..w:B>");
-	REQUIRE(body("A.. B") == "<w:A..> w:B");
-	REQUIRE(body("A,..B") == "w:A ',' <..w:B>");
-}
-
-TEST(a_range_that_does_not_parse_is_an_error)
-{
-	REQUIRE(body_errors("4 .. 5") == codes{ code::parser_invalid_range });
-	REQUIRE(body_errors("..") == codes{ code::parser_invalid_range });
-	REQUIRE(body_errors("A..B..C") == codes{ code::parser_invalid_range });
-	REQUIRE(body_errors("A...B") == codes{ code::parser_invalid_range });
-	REQUIRE(body_errors("A .. B") == codes{ code::parser_invalid_range });
-	REQUIRE(body_errors("A..,") == codes{});
-	REQUIRE(body("4 .. 5") == "!");
-}
-
 // ---------------------------------------------------------------- functions
 
 TEST(a_function)
 {
-	REQUIRE(body("HasPerk(A)") == "w:HasPerk(w:A)");
-	REQUIRE(body("HasPerk(A,B)") == "w:HasPerk(w:A ',' w:B)");
-	REQUIRE(body("0x1234(3/5)") == "f:0x1234(n:3 '/' n:5)");
-	REQUIRE(body("0x1~Mod.esp(3/5)") == "f:0x1~Mod.esp(n:3 '/' n:5)");
-	REQUIRE(body("5(10/20)") == "n:5(n:10 '/' n:20)");
-	REQUIRE(body(R"("x y"(1))") == "q:x y(n:1)");
-	REQUIRE(body("Skill(Destruction, 50/)") == "w:Skill(w:Destruction ',' n:50 '/')");
-	REQUIRE(body("Level(5/20)") == "w:Level(n:5 '/' n:20)");
-	REQUIRE(body("OneHanded(w 2/3)") == "w:OneHanded(w:w n:2 '/' n:3)");
-	REQUIRE(body("Empty()") == "w:Empty()");
+	REQUIRE(read_body("HasPerk(A)") == "w:HasPerk(w:A)");
+	REQUIRE(read_body("HasPerk(A,B)") == "w:HasPerk(w:A ',' w:B)");
+	REQUIRE(read_body("0x1234(3/5)") == "f:0x1234(n:3 '/' n:5)");
+	REQUIRE(read_body("0x1~Mod.esp(3/5)") == "f:0x1~Mod.esp(n:3 '/' n:5)");
+	REQUIRE(read_body("5(10/20)") == "n:5(n:10 '/' n:20)");
+	REQUIRE(read_body(R"("x y"(1))") == "q:x y(n:1)");
+	REQUIRE(read_body("Skill(Destruction, 50/)") == "w:Skill(w:Destruction ',' n:50 '/')");
+	REQUIRE(read_body("Level(5/20)") == "w:Level(n:5 '/' n:20)");
+	REQUIRE(read_body("OneHanded(w 2/3)") == "w:OneHanded(w:w n:2 '/' n:3)");
+	REQUIRE(read_body("Empty()") == "w:Empty()");
 }
 
 TEST(a_function_has_a_name)
 {
-	const auto parsed = protospid_parse("K = Level(5)");
-	const auto& f = body_of(parsed.out.items.at(0))[0].as<function>();
+	const auto  parsed = protospid_parse("K = Level(5)");
+	const auto& f = body_of(parsed.out.items.at(0))[0].as<token::function>();
 	REQUIRE(f);
 	REQUIRE(f->name != nullptr);
 	REQUIRE(f->name->is<word>());
@@ -365,35 +301,42 @@ TEST(a_function_has_a_name)
 
 TEST(a_group_has_no_name_and_can_nest)
 {
-	REQUIRE(body("(A,B)") == "(w:A ',' w:B)");
-	REQUIRE(body("(A,(B+C))") == "(w:A ',' (w:B '+' w:C))");
-	REQUIRE(body("T(Male)-T(Unique)") == "w:T(w:Male) '-' w:T(w:Unique)");
-	REQUIRE(body("()") == "()");
+	REQUIRE(read_body("(A,B)") == "(w:A ',' w:B)");
+	REQUIRE(read_body("(A,(B+C))") == "(w:A ',' (w:B '+' w:C))");
+	REQUIRE(read_body("T(Male)-T(Unique)") == "w:T(w:Male) '-' w:T(w:Unique)");
+	REQUIRE(read_body("()") == "()");
 }
 
 TEST(a_function_name_must_touch_the_parenthesis)
 {
-	REQUIRE(body("A (B)") == "w:A (w:B)");
-	REQUIRE(body("Mod.esp(1)") == "p:Mod.esp (n:1)");
-	REQUIRE(body("A+(B)") == "w:A '+' (w:B)");
-	REQUIRE(body("A(B)(C)") == "w:A(w:B) (w:C)");
-	REQUIRE(body("5 (x)") == "n:5 (w:x)");
+	REQUIRE(read_body("A (B)") == "w:A (w:B)");
+	REQUIRE(read_body("Mod.esp(1)") == "p:Mod.esp (n:1)");
+	REQUIRE(read_body("A+(B)") == "w:A '+' (w:B)");
+	REQUIRE(read_body("A(B)(C)") == "w:A(w:B) (w:C)");
+	REQUIRE(read_body("5 (x)") == "n:5 (w:x)");
 }
 
-TEST(a_function_can_be_the_end_of_a_range)
+TEST(an_expansion_inside_a_declaration)
 {
-	REQUIRE(body("A..f(1)") == "<w:A..w:f(n:1)>");
-	REQUIRE(body("..f(1)") == "<..w:f(n:1)>");
-	REQUIRE(body("f(1)..g(2)") == "<w:f(n:1)..w:g(n:2)>");
+	REQUIRE(read_body("Foo{x}") == "name[w:Foo {w:x}]");
+	REQUIRE(read_body("{a {b}}") == "{w:a {w:b}}");
+	REQUIRE(read_body("{}") == "{}");
+	REQUIRE(read_body("A {b} C") == "w:A {w:b} w:C");
+	REQUIRE(d("X{1} = 1") == "decl(name[w:X {n:1}] | n:1)");
 }
 
-TEST(a_block_inside_a_declaration)
+TEST(touching_tokens_with_an_expansion_are_one_name)
 {
-	REQUIRE(body("Foo{x}") == "w:Foo {w:x}");
-	REQUIRE(body("{a{b}}") == "{w:a {w:b}}");
-	REQUIRE(body("{}") == "{}");
-	REQUIRE(body("A {b} C") == "w:A {w:b} w:C");
-	REQUIRE(d("X{1} = 1") == "decl(w:X {n:1} | n:1)");
+	REQUIRE(read_body("Arms{20,40}man") == "name[w:Arms {n:20 ',' n:40} w:man]");
+	REQUIRE(read_body("{20}Armsman") == "name[{n:20} w:Armsman]");
+	REQUIRE(read_body("'some words'{1}{2}") == "name[q:some words {n:1} {n:2}]");
+	REQUIRE(read_body("A{1} B") == "name[w:A {n:1}] w:B");
+	REQUIRE(read_body("A{1}(x)") == "name[w:A {n:1}](w:x)");
+}
+
+TEST(a_plugin_after_an_expansion_owns_it)
+{
+	REQUIRE(read_body("{0x800,0x801}~My.esp") == "{f:0x800 ',' f:0x801}~My.esp");
 }
 
 // ------------------------------------------------------------- declarations
@@ -408,10 +351,10 @@ TEST(a_declaration_has_two_sides)
 
 TEST(a_declaration_keeps_its_equal_sign)
 {
-	const auto parsed = protospid_parse("A  =  1");
+	const auto  parsed = protospid_parse("A  =  1");
 	const auto& contents = parsed.out.items.at(0).contents;
 	REQUIRE(contents.size() == 3);
-	REQUIRE(contents[1].is_symbol(lexer::token::equal));
+	REQUIRE(contents[1].is_symbol(lexer::token::assign));
 	REQUIRE(contents[1].loc().col() == 4);
 }
 
@@ -460,7 +403,7 @@ TEST(two_declarations_on_a_line_are_one_malformed_declaration)
 	REQUIRE(d("A = 1 B = 2\nC = 3") == "decl! decl(w:C | n:3)");
 	REQUIRE(errors("A = 1 B = 2") == codes{ code::parser_extra_equal });
 	REQUIRE(d("A = B = 1\nC = 2") == "decl! decl(w:C | n:2)");
-	REQUIRE(d("A = x >= 1\nC = 2") == "decl! decl(w:C | n:2)");
+	REQUIRE(d("A = x > = 1\nC = 2") == "decl! decl(w:C | n:2)");
 }
 
 TEST(content_before_the_first_equal_sign_is_malformed)
@@ -481,7 +424,7 @@ TEST(an_annotation)
 	REQUIRE(d("[a]") == "ann(w:a)");
 	REQUIRE(d("[group:skill]") == "ann(w:group ':' w:skill)");
 	REQUIRE(d("[]") == "ann()");
-	REQUIRE(d("[a{b}]\nX = 1") == "ann(w:a {w:b}) decl(w:X | n:1)");
+	REQUIRE(d("[a {b}]\nX = 1") == "ann(w:a {w:b}) decl(w:X | n:1)");
 }
 
 TEST(every_item_has_a_kind)
@@ -641,12 +584,12 @@ TEST(a_bracket_problem_is_reported_once)
 
 TEST(every_error_of_a_declaration_is_reported)
 {
-	const auto parsed = protospid_parse("A = .. ^ $");
+	const auto parsed = protospid_parse("A = ~ ^ $");
 	REQUIRE(parsed.out.items.size() == 1);
 
-	auto reported = errors("A = .. ^ $");
+	auto reported = errors("A = ~ ^ $");
 	std::ranges::sort(reported);
-	auto expected = codes{ code::parser_invalid_range, code::parser_unknown_character, code::parser_invalid_ref };
+	auto expected = codes{ code::parser_invalid_form_ref, code::parser_unknown_character, code::parser_invalid_ref };
 	std::ranges::sort(expected);
 	REQUIRE(reported == expected);
 }
@@ -688,28 +631,28 @@ TEST(tokens_carry_the_lexer_token_they_begin_at)
 {
 	using type = lexer::token::type;
 
-	const auto  parsed = protospid_parse("K = A + B(x) 0x1~Mod.esp ..B $r@s {q} C..D");
+	const auto  parsed = protospid_parse("K = A + B(x) 0x1~Mod.esp . $r@s {q} C");
 	const auto& t = body_of(parsed.out.items.at(0));
 	REQUIRE(t.size() == 8);
 	REQUIRE(t[0].start.type_ == type::word);
 	REQUIRE(t[1].is_symbol(type::plus));
 	REQUIRE_FALSE(t[1].is_symbol(type::hyphen));
 	REQUIRE(t[1].start.loc.col() == 7);
-	REQUIRE(t[2].is<function>());
+	REQUIRE(t[2].is<token::function>());
 	REQUIRE(t[2].start.value == "B");
 	REQUIRE(t[3].is<form_ref>());
 	REQUIRE(t[3].start.value == "0x1");
-	REQUIRE(t[4].is<range>());
+	REQUIRE(t[4].is<symbol>());
 	REQUIRE(t[4].start.type_ == type::dot);
 	REQUIRE(t[5].is<ref>());
 	REQUIRE(t[5].start.type_ == type::dollar);
-	REQUIRE(t[6].is<block>());
+	REQUIRE(t[6].is<expansion>());
 	REQUIRE(t[6].start.type_ == type::l_brace);
-	REQUIRE(t[7].is<range>());
+	REQUIRE(t[7].is<word>());
 	REQUIRE(t[7].start.value == "C");
 }
 
-TEST(a_group_and_a_block_start_at_their_bracket)
+TEST(a_group_and_an_expansion_start_at_their_bracket)
 {
 	using type = lexer::token::type;
 
@@ -717,7 +660,7 @@ TEST(a_group_and_a_block_start_at_their_bracket)
 	const auto& t = body_of(parsed.out.items.at(0));
 	REQUIRE(t[0].is<group>());
 	REQUIRE(t[0].start.type_ == type::l_paren);
-	REQUIRE(t[1].is<block>());
+	REQUIRE(t[1].is<expansion>());
 	REQUIRE(t[1].start.type_ == type::l_brace);
 }
 
@@ -732,7 +675,7 @@ TEST(tokens_remember_the_space_before_them)
 	REQUIRE(t.size() == 4);
 	REQUIRE(t[0].space_before);
 	REQUIRE(t[1].space_before);
-	REQUIRE(t[1].is<function>());
+	REQUIRE(t[1].is<token::function>());
 	REQUIRE_FALSE(t[2].space_before);
 	REQUIRE(t[3].space_before);
 }
@@ -746,32 +689,32 @@ TEST(the_first_token_of_a_declaration_has_no_space_before_it)
 
 TEST(a_declaration_has_no_space_before_its_first_token_when_it_is_nested)
 {
-	const auto parsed = protospid_parse("A = 1\nf(x) = 2\n  B..C = 3");
-	REQUIRE_FALSE(header_of(parsed.out.items.at(1))[0].as<function>()->name->space_before);
-	REQUIRE_FALSE(header_of(parsed.out.items.at(2))[0].as<range>()->from->space_before);
+	const auto parsed = protospid_parse("A = 1\nf(x) = 2\n  B = 3");
+	REQUIRE_FALSE(header_of(parsed.out.items.at(1))[0].as<token::function>()->name->space_before);
+	REQUIRE_FALSE(header_of(parsed.out.items.at(2))[0].space_before);
 }
 
 TEST(the_first_token_in_a_bracket_remembers_the_space_after_it)
 {
-	const auto parsed = protospid_parse("K = f(a) g( b) h(\n c)");
+	const auto  parsed = protospid_parse("K = f(a) g( b) h(\n c)");
 	const auto& t = body_of(parsed.out.items.at(0));
 	REQUIRE(t.size() == 3);
-	REQUIRE_FALSE(t[0].as<function>()->args[0].space_before);
-	REQUIRE(t[1].as<function>()->args[0].space_before);
-	REQUIRE(t[2].as<function>()->args[0].space_before);
+	REQUIRE_FALSE(t[0].as<token::function>()->args[0].space_before);
+	REQUIRE(t[1].as<token::function>()->args[0].space_before);
+	REQUIRE(t[2].as<token::function>()->args[0].space_before);
 }
 
 TEST(a_line_break_separates_tokens_that_would_touch)
 {
-	REQUIRE(body("A\nB") == "w:A w:B");
-	REQUIRE(body("A..\nB") == "<w:A..> w:B");
-	REQUIRE(body("x\n(a)") == "w:x (w:a)");
-	REQUIRE(body("0x1\n~Mod.esp") == "!");
+	REQUIRE(read_body("A\nB") == "w:A w:B");
+	REQUIRE(read_body("A..\nB") == "w:A '.' '.' w:B");
+	REQUIRE(read_body("x\n(a)") == "w:x (w:a)");
+	REQUIRE(read_body("0x1\n~Mod.esp") == "!");
 }
 
 TEST(tokens_know_their_source_text)
 {
-	const auto  parsed = protospid_parse(R"(HasPerk(A) = "a b" $x@y 0x1~Mod.esp A..B)");
+	const auto  parsed = protospid_parse(R"(HasPerk(A) = "a b" $x@y 0x1~Mod.esp A.B)");
 	const auto& declared = parsed.out.items.at(0);
 	const auto  header = header_of(declared);
 	const auto  body_tokens = body_of(declared);
@@ -779,7 +722,7 @@ TEST(tokens_know_their_source_text)
 	REQUIRE(body_tokens[0].text == R"("a b")");
 	REQUIRE(body_tokens[1].text == "$x@y");
 	REQUIRE(body_tokens[2].text == "0x1~Mod.esp");
-	REQUIRE(body_tokens[3].text == "A..B");
+	REQUIRE(body_tokens[3].text == "A");
 }
 
 TEST(items_know_their_source_text_and_location)

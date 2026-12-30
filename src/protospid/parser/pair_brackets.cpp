@@ -46,7 +46,7 @@ namespace protospid::parser_detail
 					errors.push_back(diagnostic::parser_mismatched_bracket(*entries[open.back().index].tok, *entries[i].tok));
 					open.back().reported = true;
 				}
-			} else if (type == lex::equal) {
+			} else if (type == lex::assign) {
 				flush(open, entries, errors);
 			}
 		}

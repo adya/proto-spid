@@ -79,3 +79,18 @@ TEST(children_are_rendered_after_their_parent_and_reuse_its_source_line)
 
 	REQUIRE(texts(render(parent, on_line_1("line"))) == lines{ "line", "  ^", "  Could not read 'x.ini': parent", "line", "^", "Could not read 'y.ini': child" });
 }
+
+TEST(mod_code_reads_back_only_from_a_mod_diagnostic)
+{
+	enum class mod_diagnostic : std::uint16_t
+	{
+		first,
+		second
+	};
+
+	diagnostic d{ diagnostic::mod_code(mod_diagnostic::second) };
+	CHECK(d.mod_code_as<mod_diagnostic>() == mod_diagnostic::second);
+
+	d.code_ = diagnostic::code::pipeline_stage_failed;
+	CHECK_FALSE(d.mod_code_as<mod_diagnostic>().has_value());
+}

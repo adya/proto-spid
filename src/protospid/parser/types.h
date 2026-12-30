@@ -19,10 +19,11 @@ namespace protospid::parser_detail
 	using plugin = token::plugin;
 	using form_ref = token::form_ref;
 	using ref = token::ref;
-	using range = token::range;
 	using function = token::function;
 	using group = token::group;
-	using block = token::block;
+	using expansion = token::expansion;
+	using expanding_name = token::expanding_name;
+	using expanding_form_ref = token::expanding_form_ref;
 	using symbol = token::symbol;
 
 	inline constexpr std::size_t none = std::numeric_limits<std::size_t>::max();

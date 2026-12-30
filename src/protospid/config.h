@@ -1,4 +1,5 @@
 #pragma once
+#include "protospid/utils.h"
 
 namespace protospid
 {
@@ -21,16 +22,8 @@ namespace protospid
 				throw "a file suffix has to end in an extension";
 
 			const auto extension = value.substr(dot);
-			if (is_extension(extension, ".esp") || is_extension(extension, ".esm") || is_extension(extension, ".esl") || is_extension(extension, ".dll"))
+			if (utils::iequals(extension, ".esp") || utils::iequals(extension, ".esm") || utils::iequals(extension, ".esl") || utils::iequals(extension, ".dll"))
 				throw "a file suffix can't be a plugin's or SKSE plugin's extension";
-		}
-
-	private:
-		static consteval bool is_extension(std::string_view extension, std::string_view wanted)
-		{
-			return std::ranges::equal(extension, wanted, [](char a, char b) {
-				return (a >= 'A' && a <= 'Z' ? static_cast<char>(a + ('a' - 'A')) : a) == b;
-			});
 		}
 	};
 

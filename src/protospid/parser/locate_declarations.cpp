@@ -37,7 +37,7 @@ namespace protospid::parser_detail
 		std::vector<located_declaration> declarations;
 
 		for (std::size_t k = 0; k < entries.size(); ++k) {
-			if (entries[k].type() != lex::equal)
+			if (entries[k].type() != lex::assign)
 				continue;
 
 			std::size_t cut;

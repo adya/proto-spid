@@ -4,6 +4,14 @@
 
 namespace protospid::parser_detail
 {
+	namespace
+	{
+		bool joins(const token& t)
+		{
+			return t.is<word>() || t.is<number>() || t.is<form_ref>() || t.is<plugin>() || t.is<ref>() || t.expands();
+		}
+	}
+
 	span_parser::span_parser(std::span<const entry> entries, const std::vector<std::size_t>& match, const options& opts, std::vector<diagnostic>& errors) :
 		entries(entries), match(match), opts(opts), errors(errors)
 	{}
@@ -14,7 +22,6 @@ namespace protospid::parser_detail
 		limit = end;
 		while (pos < limit)
 			step();
-		settle();
 		return std::exchange(out, {});
 	}
 
@@ -60,6 +67,24 @@ namespace protospid::parser_detail
 		return !out.empty() && end_of(out.back()) == begin_of(*next.tok) ? &out.back() : nullptr;
 	}
 
+	void span_parser::push(token t)
+	{
+		if (!out.empty()) {
+			auto& last = out.back();
+			if (joins(last) && joins(t) && (last.expands() || t.expands()) && end_of(last) == t.text.data()) {
+				if (!last.is<expanding_name>()) {
+					token name = last;
+					name.value = expanding_name{ { std::move(last) } };
+					last = std::move(name);
+				}
+				last.text = span(last.text.data(), end_of(t));
+				std::get<expanding_name>(last.value).pieces.push_back(std::move(t));
+				return;
+			}
+		}
+		out.push_back(std::move(t));
+	}
+
 	void span_parser::step()
 	{
 		const entry first = entries[pos];
@@ -73,9 +98,6 @@ namespace protospid::parser_detail
 			break;
 		case lex::tilde:
 			tilde();
-			break;
-		case lex::dot:
-			dots();
 			break;
 		case lex::l_paren:
 		case lex::l_brace:
@@ -107,9 +129,21 @@ namespace protospid::parser_detail
 		pos = close + 1;
 		const lex& closer = *entries[close].tok;
 
-		const bool           paren = opener.type() == lex::l_paren;
+		if (opener.type() == lex::l_brace) {
+			expansion body{ std::move(contents) };
+			if (touches(0, lex::tilde) && touches(1)) {
+				if (const auto found = find_plugin(1)) {
+					const auto& last_piece = take(1 + found->count);
+					push(make(expanding_form_ref{ std::move(body), found->value }, opener, last_piece));
+					return;
+				}
+			}
+			push(make(std::move(body), opener, closer));
+			return;
+		}
+
 		std::optional<token> name;
-		if (auto* previous = paren ? touching_last(opener) : nullptr) {
+		if (auto* previous = touching_last(opener)) {
 			if (previous->is_function_name()) {
 				name = std::move(*previous);
 				out.pop_back();
@@ -123,9 +157,7 @@ namespace protospid::parser_detail
 		t.space_before = name ? name->space_before : opener.space_before;
 		t.text = span(name ? name->text.data() : begin_of(*opener.tok), end_of(closer));
 
-		if (!paren) {
-			t.value = block{ std::move(contents) };
-		} else if (name) {
+		if (name) {
 			t.value = function{ std::make_shared<const token>(std::move(*name)), std::move(contents) };
 		} else {
 			t.value = group{ std::move(contents) };

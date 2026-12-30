@@ -7,7 +7,16 @@ namespace protospid::utils
 
 	std::string tolower(std::string_view text);
 
-	bool iequals(std::string_view a, std::string_view b);
+	constexpr char to_lower(char c)
+	{
+		return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+	}
+
+	/// Whether two texts differ only in case.
+	constexpr bool iequals(std::string_view a, std::string_view b)
+	{
+		return std::ranges::equal(a, b, {}, to_lower, to_lower);
+	}
 
 	bool iends_with(std::string_view text, std::string_view suffix);
 

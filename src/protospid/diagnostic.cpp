@@ -148,13 +148,6 @@ diagnostic diagnostic::parser_invalid_number(std::string_view reason, const prot
 		tok.loc };
 }
 
-diagnostic diagnostic::parser_invalid_range(std::string_view reason, const protospid::lexer::token& tok)
-{
-	return { code::parser_invalid_range, severity::error,
-		std::format("Invalid range: {}", reason),
-		tok.loc };
-}
-
 diagnostic diagnostic::parser_invalid_form_ref(std::string_view reason, const protospid::lexer::token& tok)
 {
 	return { code::parser_invalid_form_ref, severity::error,
@@ -238,7 +231,7 @@ diagnostic diagnostic::parser_unexpected_content(const protospid::lexer::token& 
 diagnostic diagnostic::parser_misplaced_annotation(const protospid::lexer::token& opener)
 {
 	return { code::parser_misplaced_annotation, severity::error,
-		"'[...]' is an annotation, it can't be inside a declaration or another annotation; a block is written '{...}'",
+		"'[...]' is an annotation, it can't be inside a declaration or another annotation; an expansion is written '{...}'",
 		opener.loc };
 }
 
@@ -258,6 +251,137 @@ diagnostic diagnostic::pipeline_stage_failed(std::string_view reason)
 {
 	return { code::pipeline_stage_failed, severity::error,
 		std::format("An all-files stage failed: {}", reason), lexer::location{ 0, 0, 0 } };
+}
+
+diagnostic diagnostic::syntax_unknown_declaration(std::string_view name, const protospid::lexer::location& at)
+{
+	return { code::syntax_unknown_declaration, severity::error,
+		std::format("Unknown key '{}'", name), at };
+}
+
+diagnostic diagnostic::syntax_wrong_header(std::string_view name, std::string_view expected, const protospid::lexer::location& at)
+{
+	return { code::syntax_wrong_header, severity::error,
+		std::format("'{}' {}", name, expected), at };
+}
+
+diagnostic diagnostic::syntax_unexpected(std::string_view text, const protospid::lexer::location& at)
+{
+	return { code::syntax_unexpected, severity::error,
+		std::format("Unexpected '{}'", text), at };
+}
+
+diagnostic diagnostic::syntax_missing_operand(const protospid::lexer::location& at)
+{
+	return { code::syntax_missing_operand, severity::error,
+		"Expected a value here", at };
+}
+
+diagnostic diagnostic::syntax_empty_item(const protospid::lexer::location& at)
+{
+	return { code::syntax_empty_item, severity::error,
+		"Empty item in a list", at };
+}
+
+diagnostic diagnostic::syntax_unknown_function(std::string_view name, const protospid::lexer::location& at)
+{
+	return { code::syntax_unknown_function, severity::error,
+		std::format("Unknown function '{}'", name), at };
+}
+
+diagnostic diagnostic::syntax_argument_count(std::string_view name, std::string_view expected, std::size_t got, const protospid::lexer::location& at)
+{
+	return { code::syntax_argument_count, severity::error,
+		std::format("'{}' takes {} argument(s), got {}", name, expected, got), at };
+}
+
+diagnostic diagnostic::syntax_chained_comparison(const protospid::lexer::location& at)
+{
+	return { code::syntax_chained_comparison, severity::error,
+		"Comparisons can't be chained; join two of them with '&'", at };
+}
+
+diagnostic diagnostic::syntax_not_comparable(std::string_view name, const protospid::lexer::location& at)
+{
+	return { code::syntax_not_comparable, severity::error,
+		std::format("'{}' can't be compared or used in math", name), at };
+}
+
+diagnostic diagnostic::syntax_equality_only(std::string_view name, const protospid::lexer::location& at)
+{
+	return { code::syntax_not_comparable, severity::error,
+		std::format("'{}' can only be compared with '=='", name), at };
+}
+
+diagnostic diagnostic::syntax_needs_comparison(std::string_view name, const protospid::lexer::location& at)
+{
+	return { code::syntax_needs_comparison, severity::error,
+		std::format("'{}' needs a comparison, such as '{}(...) == 1'", name, name), at };
+}
+
+diagnostic diagnostic::syntax_unused_math(const protospid::lexer::location& at)
+{
+	return { code::syntax_unused_math, severity::error,
+		"A number is not a condition; compare it with something", at };
+}
+
+diagnostic diagnostic::syntax_logic_in_math(const protospid::lexer::location& at)
+{
+	return { code::syntax_logic_in_math, severity::error,
+		"A condition can't be compared or used in math", at };
+}
+
+diagnostic diagnostic::syntax_empty_expansion(const protospid::lexer::location& at)
+{
+	return { code::syntax_empty_expansion, severity::error,
+		"Empty expansion", at };
+}
+
+diagnostic diagnostic::syntax_expansion_not_allowed(std::string_view reason, const protospid::lexer::location& at)
+{
+	return { code::syntax_expansion_not_allowed, severity::error,
+		std::format("Nothing can be expanded here: {}", reason), at };
+}
+
+diagnostic diagnostic::syntax_expansion_content(std::string_view reason, const protospid::lexer::location& at)
+{
+	return { code::syntax_expansion_content, severity::error,
+		std::format("Can't be in this expansion: {}", reason), at };
+}
+
+diagnostic diagnostic::syntax_expansion_nesting(const protospid::lexer::location& at)
+{
+	return { code::syntax_expansion_nesting, severity::error,
+		"Only a name with its own '{...}' can be nested in an expansion", at };
+}
+
+diagnostic diagnostic::syntax_not_repeatable(std::string_view name, const protospid::lexer::location& at)
+{
+	return { code::syntax_not_repeatable, severity::error,
+		std::format("'{}' can't be repeated, so it can't come from an expansion", name), at };
+}
+
+diagnostic diagnostic::syntax_bare_function(std::string_view name, const protospid::lexer::location& at)
+{
+	return { code::syntax_bare_function, severity::error,
+		std::format("'{}' is a function: write its arguments in '()' right after the name", name), at };
+}
+
+diagnostic diagnostic::syntax_not_a_condition(std::string_view text, const protospid::lexer::location& at)
+{
+	return { code::syntax_not_a_condition, severity::error,
+		std::format("'{}' is not a condition", text), at };
+}
+
+diagnostic diagnostic::syntax_ambiguous_term(std::string_view name, const protospid::lexer::location& at)
+{
+	return { code::syntax_ambiguous_term, severity::warning,
+		std::format("'{}' is also a function; quote it to mean the name, or add '()' to call the function", name), at };
+}
+
+diagnostic diagnostic::syntax_wrong_modifier(std::string_view reason, const protospid::lexer::location& at)
+{
+	return { code::syntax_wrong_modifier, severity::error, std::string{ reason }, at };
 }
 
 namespace protospid

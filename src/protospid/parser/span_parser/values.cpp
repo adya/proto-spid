@@ -58,7 +58,7 @@ namespace protospid::parser_detail
 
 			const auto ends_name = [&](const std::string& extension) { return name.size() > extension.size() && utils::iends_with(name, extension); };
 			if (std::ranges::any_of(opts.plugin_extensions, ends_name))
-				found = plugin_match{ j - from + 1, plugin{ name, quoted } };
+				found = plugin_match{ j - from + 1, plugin{ name, quoted, first->tok->loc } };
 
 			const auto k = j + 1;
 			if (!touches(k))

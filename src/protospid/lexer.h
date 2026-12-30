@@ -19,24 +19,28 @@ namespace protospid
 				word,    // Spell, ActorTypeNPC, 3rdPerson, etc.
 				number,  // 12, 33.3, 0x1234
 
-				pipe,         // |
-				comma,        // ,
-				dot,          // .
-				tilde,        // ~
-				hyphen,       // -
-				plus,         // +
-				equal,        // =
-				asterisk,     // *
-				percent,      // %
-				dollar,       // $
-				is_at,        // @
-				exclamation,  // !
-				slash,        // /
-				backslash,    // '\'
-				sharp,        // #
-				less,         // <
-				greater,      // >
-				colon,        // :
+				pipe,           // |
+				comma,          // ,
+				dot,            // .
+				tilde,          // ~
+				hyphen,         // -
+				plus,           // +
+				assign,         // =
+				asterisk,       // *
+				percent,        // %
+				dollar,         // $
+				is_at,          // @
+				exclamation,    // !
+				slash,          // /
+				backslash,      // '\'
+				sharp,          // #
+				less,           // <
+				greater,        // >
+				colon,          // :
+				and_,           // &
+				equals,         // ==
+				less_equal,     // <=
+				greater_equal,  // >=
 
 				l_paren,    // (
 				r_paren,    // )
@@ -189,11 +193,17 @@ namespace protospid
 					"Less",
 					"Greater",
 					"Colon",
+					"And",
+					"Equals",
+					"LessEqual",
+					"GreaterEqual",
 
 					"LParen",
 					"RParen",
 					"LBracket",
 					"RBracket",
+					"LBrace",
+					"RBrace",
 
 					"Quote",
 

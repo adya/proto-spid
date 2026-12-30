@@ -63,6 +63,9 @@ namespace protospid
 				/// Any piece of the name was quoted.
 				bool quoted;
 
+				/// Where the name starts.
+				location loc{};
+
 				std::string_view extension() const noexcept
 				{
 					const auto dot = name.rfind('.');
@@ -85,14 +88,7 @@ namespace protospid
 				std::optional<word> scope;
 			};
 
-			/// `from..to`. A null end is open, never both.
-			struct range
-			{
-				std::shared_ptr<const token> from;
-				std::shared_ptr<const token> to;
-			};
-
-			/// `name(args)`. The name is a word, number or form_ref.
+			/// `name(args)`. The name is a word, number, form_ref or an expansion that builds one.
 			struct function
 			{
 				std::shared_ptr<const token> name;
@@ -105,17 +101,30 @@ namespace protospid
 				std::vector<token> contents;
 			};
 
-			/// `{contents}`.
-			struct block
+			/// `{contents}`: each of these in turn.
+			struct expansion
 			{
 				std::vector<token> contents;
+			};
+
+			/// Touching tokens with an expansion among them: `Arms{20,40}man`.
+			struct expanding_name
+			{
+				std::vector<token> pieces;
+			};
+
+			/// `{0x800,0x801}~My.esp`: FormIDs from one plugin.
+			struct expanding_form_ref
+			{
+				expansion ids;
+				plugin    owner;
 			};
 
 			/// Any other single lexer token: its `start` says which.
 			struct symbol
 			{};
 
-			using value_type = std::variant<word, number, plugin, form_ref, ref, range, function, group, block, symbol>;
+			using value_type = std::variant<word, number, plugin, form_ref, ref, function, group, expansion, expanding_name, expanding_form_ref, symbol>;
 
 			value_type value{};
 
@@ -147,12 +156,12 @@ namespace protospid
 
 			bool is_function_name() const noexcept
 			{
-				return is<word>() || is<number>() || is<form_ref>();
+				return is<word>() || is<number>() || is<form_ref>() || is<expansion>() || is<expanding_name>();
 			}
 
-			bool is_range_bound() const noexcept
+			bool expands() const noexcept
 			{
-				return is<word>() || is<form_ref>() || is<function>();
+				return is<expansion>() || is<expanding_name>() || is<expanding_form_ref>();
 			}
 
 			bool is_symbol(lexer::token::type type) const noexcept

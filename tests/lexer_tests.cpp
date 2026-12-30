@@ -27,7 +27,7 @@ namespace
 
 TEST(key_with_an_argument)
 {
-	REQUIRE(types("HasPerk(Armsman40) = yes") == std::vector{ token::word, token::l_paren, token::word, token::r_paren, token::equal, token::word });
+	REQUIRE(types("HasPerk(Armsman40) = yes") == std::vector{ token::word, token::l_paren, token::word, token::r_paren, token::assign, token::word });
 }
 
 TEST(numbers_are_classified)
@@ -57,7 +57,7 @@ TEST(comparison_signs)
 {
 	REQUIRE(types(">20") == std::vector{ token::greater, token::number });
 	REQUIRE(types("<20") == std::vector{ token::less, token::number });
-	REQUIRE(types("Level = >20") == std::vector{ token::word, token::equal, token::greater, token::number });
+	REQUIRE(types("Level = >20") == std::vector{ token::word, token::assign, token::greater, token::number });
 	REQUIRE(types("A<B>C") == std::vector{ token::word, token::less, token::word, token::greater, token::word });
 }
 
@@ -173,4 +173,11 @@ TEST(a_bom_does_not_hide_a_directive_on_the_first_line)
 
 	REQUIRE(out.tokens.front() == token::directive);
 	REQUIRE(out.lines.front() == "#if x");
+}
+
+TEST(two_character_operators)
+{
+	REQUIRE(types("A==B<=C>=D&E") == std::vector{ token::word, token::equals, token::word, token::less_equal, token::word, token::greater_equal, token::word, token::and_, token::word });
+	REQUIRE(types("===") == std::vector{ token::equals, token::assign });
+	REQUIRE(types("< =") == std::vector{ token::less, token::assign });
 }

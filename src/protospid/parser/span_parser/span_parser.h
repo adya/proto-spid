@@ -19,24 +19,14 @@ namespace protospid::parser_detail
 			plugin      value{};
 		};
 
-		/// A `..` waiting for what follows it.
-		struct pending_range
-		{
-			lex                  dots{};
-			bool                 dots_space{};
-			const char*          dots_end{};
-			std::optional<token> left{};
-		};
-
 		std::span<const entry>          entries;
 		const std::vector<std::size_t>& match;
 		const options&                  opts;
 		std::vector<diagnostic>&        errors;
 
-		std::vector<token>           out{};
-		std::optional<pending_range> open_range{};
-		std::size_t                  pos{ 0 };
-		std::size_t                  limit{ 0 };
+		std::vector<token> out{};
+		std::size_t        pos{ 0 };
+		std::size_t        limit{ 0 };
 
 		const entry* peek(std::size_t n = 0) const noexcept;
 
@@ -55,19 +45,12 @@ namespace protospid::parser_detail
 		/// The last token added, if it ends right where `next` begins.
 		token* touching_last(const entry& next) noexcept;
 
-		/// Builds a range out of a pending `..` and what is after it, if anything.
-		static token make_range(pending_range pending, token* right);
-
-		/// Closes a pending `..` that nothing attached to: open on the right, or an error if it has no left end either.
-		void settle();
-
-		/// Adds a token, and makes it the right end of a pending `..` if it touches it.
-		/// A name followed by a touching `(` leaves the `..` waiting: the function it becomes is the right end.
+		/// Adds `t`, joining it to the last token if they touch and either of them is an expansion.
 		void push(token t);
 
 		void step();
 
-		/// Reads what is between a bracket and its partner, then builds a function, a group or a block out of it.
+		/// Reads what is between a bracket and its partner, then builds a function, a group or an expansion out of it.
 		void open();
 
 		/// The longest run of touching words, numbers and dots, from the nth token, up to the last piece that ends in an extension.
@@ -83,8 +66,5 @@ namespace protospid::parser_detail
 		void reference();
 
 		void tilde();
-
-		/// A single `.` is a symbol, `..` makes a range with the values that touch it, and more dots are an error.
-		void dots();
 	};
 }
