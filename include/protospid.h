@@ -16,6 +16,7 @@
 #include "protospid/logger.h"
 #include "protospid/modifiers.h"
 #include "protospid/parser.h"
+#include "protospid/patterns.h"
 #include "protospid/pipeline/pipeline.h"
 #include "protospid/preprocessor.h"
 #include "protospid/read_file.h"
