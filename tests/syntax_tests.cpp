@@ -27,6 +27,7 @@ namespace
 	bool             pair(const context&, form*, const skill&);
 
 	bool roll(const context&, float, marks);
+	int  charge(const context&, marks);
 
 	enum class mark
 	{
@@ -50,7 +51,8 @@ namespace
 		function<"Level", skill_level>,
 		function<"Stage", stages>,
 		function<"Pair", pair>,
-		function<"Roll", roll>>;
+		function<"Roll", roll>,
+		function<"Charge", charge>>;
 
 	static_assert(std::same_as<function<"Pair", pair>::parameter_types, type_list<form*, skill>>);
 
@@ -132,6 +134,21 @@ namespace
 		return *found;
 	}
 
+	/// The first condition of a text without errors.
+	syntax_tree condition_of(const read& r)
+	{
+		REQUIRE(codes_of(r) == codes{});
+		REQUIRE(!r.out.entries.empty());
+		if (const auto* found = std::get_if<declared<declaration<key::condition, header::keyword<"If">, body::expression<test_functions>>>>(&r.out.entries[0].content))
+			return found->body;
+		return first_of<key::terms>(r).body;
+	}
+
+	term value_of(std::string_view text)
+	{
+		return first_of<key::value>(parse(std::string{ text })).body;
+	}
+
 	std::string text_of(const term& t)
 	{
 		const auto written = [](const auto& value, mark m, char c) {
@@ -144,7 +161,7 @@ namespace
 		return wildcard.first + (hole ? std::format("${}", hole->index) : t.text) + wildcard.second + chance.second + finality.second;
 	}
 
-	std::string dump(const protospid::expression& e)
+	std::string dump(const syntax_tree& e)
 	{
 		using op = expression_op;
 		if (e.kind == op::leaf) {
@@ -152,7 +169,7 @@ namespace
 				return std::format("{}", *number);
 			if (const auto* value = e.as<term>())
 				return text_of(*value);
-			const auto* c = e.as<call>();
+			const auto* c = e.as<call_node>();
 
 			constexpr std::string_view results[] = { "?", "#", "=" };
 
@@ -166,7 +183,7 @@ namespace
 			return out + ")" + (test_modifiers::after(*c, mark::finality) ? "!" : "");
 		}
 
-		constexpr std::string_view names[] = { "", "any", "all", "not", "add", "sub", "eq", "lt", "gt", "le", "ge", "each" };
+		constexpr std::string_view names[] = { "", "any", "all", "not", "add", "sub", "mul", "div", "eq", "lt", "gt", "le", "ge", "each" };
 
 		std::string out = std::format("{}[", names[static_cast<std::size_t>(e.kind)]);
 		for (std::size_t i = 0; i < e.children.size(); ++i)
@@ -201,9 +218,61 @@ TEST(a_comma_is_looser_than_and)
 
 TEST(not_is_looser_than_a_comparison)
 {
-	REQUIRE(tree("-Level() > 5") == "not[gt[Level#() 5]]");
+	REQUIRE(tree("-(Stage(Q) == 1)") == "not[eq[Stage=(Q) 1]]");
 	REQUIRE(tree("-(Has(A), Has(B))") == "not[any[Has?(A) Has?(B)]]");
 	REQUIRE(tree("Has(A) & -Has(B)") == "all[Has?(A) not[Has?(B)]]");
+}
+
+TEST(a_not_of_a_comparison_without_brackets_is_warned_about)
+{
+	for (const auto* text : { "If = -(Charge()!) > 5", "If = -Stage(Q) == 1" }) {
+		INFO("text: {}", text);
+		const auto r = parse(text);
+		CHECK(codes_of(r) == codes{ code::syntax_unbracketed_not });
+		const auto* found = std::get_if<declared<declaration<key::condition, header::keyword<"If">, body::expression<test_functions>>>>(&r.out.entries[0].content);
+		REQUIRE(found != nullptr);
+		CHECK(found->body.kind == expression_op::negate);
+	}
+	for (const auto* text : { "If = -(Level() > 5)", "If = -Has(A)", "If = -(Has(A)) & Level() > 5", "If = -(Level()) > 5" }) {
+		INFO("text: {}", text);
+		CHECK(codes_of(parse(text)) == codes{});
+	}
+}
+
+TEST(brackets_around_one_thing_change_nothing)
+{
+	REQUIRE(tree("-(5) < Level()") == tree("-5 < Level()"));
+	REQUIRE(tree("(-Has(A)) > 5") == "gt[sub[0 Has#(A)] 5]");
+	REQUIRE(tree("((-Has(A))) > 5") == "gt[sub[0 Has#(A)] 5]");
+	REQUIRE(tree("5 < (-Has(A))") == "lt[5 sub[0 Has#(A)]]");
+	REQUIRE(tree("{-Has(A), 2} < Level()") == "each[any[sub[0 Has#(A)] 2] lt[$0 Level#()]]");
+	REQUIRE(tree("Level() > {-Has(A), 2}") == "each[any[sub[0 Has#(A)] 2] gt[Level#() $0]]");
+	REQUIRE(tree("(-Has(A)) & Level() > 5") == "all[not[Has?(A)] gt[Level#() 5]]");
+}
+
+TEST(multiplication_and_division_bind_before_addition)
+{
+	REQUIRE(tree("Level() * 2 + 1 > 3") == "gt[add[mul[Level#() 2] 1] 3]");
+	REQUIRE(tree("Level() > 1 + 4 / 2 * 3") == "gt[Level#() add[1 mul[div[4 2] 3]]]");
+	REQUIRE(tree("(Level() + 1) * 2 > 3") == "gt[mul[add[Level#() 1] 2] 3]");
+	REQUIRE(tree("-Level() * -2 > 3") == "gt[mul[sub[0 Level#()] -2] 3]");
+	REQUIRE(tree("-(2 + 3) * 4 < Level()") == "lt[mul[sub[0 add[2 3]] 4] Level#()]");
+	REQUIRE(tree("-Has(A) / 2 > 0") == "gt[div[sub[0 Has#(A)] 2] 0]");
+}
+
+TEST(a_star_is_a_modifier_unless_a_value_follows_it)
+{
+	// Touching what follows or not.
+	for (const auto* text : { "If = Level()*2 > 1", "If = Level() *2 > 1", "If = Level()* 2 > 1", "If = 5*Level() > 1" }) {
+		INFO("text: {}", text);
+		CHECK(codes_of(parse(text)) == codes{});
+	}
+	REQUIRE(tree("Level() > 5*2") == "gt[Level#() mul[5 2]]");
+	REQUIRE(dump(condition_of(parse("Terms = Guard* & *Guard"))) == "all[Guard* *Guard]");
+	// A number with a modifier that only words take is a word: any word ending with "5".
+	REQUIRE(dump(condition_of(parse("Terms = -*5"))) == "not[*5]");
+	REQUIRE(value_of("Value = *5").as<parser::token::word>() != nullptr);
+	REQUIRE(value_of("Value = 5*").as<parser::token::word>() != nullptr);
 }
 
 TEST(math_is_done_before_comparing)
@@ -216,6 +285,44 @@ TEST(a_minus_after_an_operator_is_a_negative_number)
 {
 	REQUIRE(tree("Level() > -5") == "gt[Level#() -5]");
 	REQUIRE(tree("Level() < 5 - -3") == "lt[Level#() sub[5 -3]]");
+}
+
+TEST(a_minus_in_front_of_a_number_is_its_sign)
+{
+	REQUIRE(tree("-5 < Level()") == "lt[-5 Level#()]");
+	REQUIRE(tree("Level() > 1 & -2 < Level()") == "all[gt[Level#() 1] lt[-2 Level#()]]");
+	REQUIRE(tree("Level() > {-1, -2}") == "each[any[-1 -2] gt[Level#() $0]]");
+}
+
+TEST(a_minus_in_front_of_arithmetic_negates_the_value)
+{
+	REQUIRE(tree("-(5 + 3) < Level()") == "lt[sub[0 add[5 3]] Level#()]");
+	REQUIRE(tree("Level() > -(5 + 3)") == "gt[Level#() sub[0 add[5 3]]]");
+	REQUIRE(tree("Level() > -(Level() - 1) + 2") == "gt[Level#() add[sub[0 sub[Level#() 1]] 2]]");
+	REQUIRE(tree("-(-(5)) < Level()") == "lt[5 Level#()]");
+}
+
+TEST(a_minus_in_front_of_a_number_function_negates_its_value)
+{
+	REQUIRE(tree("-Level() > 5") == "gt[sub[0 Level#()] 5]");
+	REQUIRE(tree("-(Level()) > 5") == "gt[sub[0 Level#()] 5]");
+	REQUIRE(tree("Level() > -Level(Sneak)") == "gt[Level#() sub[0 Level#(Sneak)]]");
+	// `Has` answers yes or no too: it is a number only where it is compared.
+	REQUIRE(tree("-Has(A) > 5") == "gt[sub[0 Has#(A)] 5]");
+	REQUIRE(tree("-Has(A)") == "not[Has?(A)]");
+	REQUIRE(tree("-Charge()! > 5") == "gt[sub[0 Charge#()!] 5]");
+	REQUIRE(tree("Level() > -Charge()!") == "gt[Level#() sub[0 Charge#()!]]");
+}
+
+TEST(a_minus_in_front_of_anything_else_is_not)
+{
+	// Modifiers don't change what a sign means, brackets make it "not".
+	REQUIRE(value_of("Value = -23%").text == "-23");
+	REQUIRE(dump(condition_of(parse("Terms = -(23%) & -*A"))) == "all[not[23%] not[*A]]");
+	REQUIRE(tree("-(Charge()! > 5)") == "not[gt[Charge#()! 5]]");
+	REQUIRE(tree("-Has(A)") == "not[Has?(A)]");
+	REQUIRE(tree("-(Level() > 5)") == "not[gt[Level#() 5]]");
+	REQUIRE(tree("-(Has(A)) & Has(B)") == "all[not[Has?(A)] Has?(B)]");
 }
 
 TEST(how_a_call_is_used_picks_its_version)
@@ -242,7 +349,7 @@ TEST(a_call_knows_its_function_and_where_it_is)
 {
 	const auto  r = parse("If = Pair(A, B)");
 	const auto  found = first_of<key::condition>(r);
-	const auto* c = found.body.as<call>();
+	const auto* c = found.body.as<call_node>();
 	REQUIRE(c != nullptr);
 	REQUIRE(test_functions::table[c->function].parameters == 2);
 	REQUIRE(c->loc.col() == 6);
@@ -466,7 +573,7 @@ TEST(modifiers_are_recorded_on_terms)
 	REQUIRE(text_of(items[0]) == "*A");
 	REQUIRE(text_of(items[1]) == "'B C'*");
 	REQUIRE(text_of(items[2]) == "23%!");
-	REQUIRE(dump(first_of<key::terms>(parse("Terms = -23% & *A!")).body) == "all[not[23%] *A!]");
+	REQUIRE(dump(first_of<key::terms>(parse("Terms = -23% & *A!")).body) == "all[-23% *A!]");
 	REQUIRE(tree("Has(*A)") == "Has?(*A)");
 }
 
@@ -491,7 +598,6 @@ TEST(modifiers_on_an_expansion_go_on_every_value)
 TEST(modifier_errors)
 {
 	const codes wrong{ code::syntax_wrong_modifier };
-	REQUIRE(errors("Value = *7") == wrong);
 	REQUIRE(errors("Value = %5") == wrong);
 	REQUIRE(errors("Value = A!!") == wrong);
 	REQUIRE(errors("Value = A%") == wrong);

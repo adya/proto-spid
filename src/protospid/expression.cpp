@@ -44,7 +44,7 @@ namespace protospid::detail
 
 		bool is_operator(const token& t)
 		{
-			return comparison_of(t) || t.is_symbol(lex::comma) || t.is_symbol(lex::and_) || t.is_symbol(lex::plus) || t.is_symbol(lex::hyphen);
+			return comparison_of(t) || t.is_symbol(lex::comma) || t.is_symbol(lex::and_) || t.is_symbol(lex::plus) || t.is_symbol(lex::hyphen) || t.is_symbol(lex::slash);
 		}
 
 		/// A modifier token that was read, before what it goes on is known.
@@ -135,10 +135,10 @@ namespace protospid::detail
 				return read;
 			}
 
-			/// The modifiers touching what was just read, added to `read`.
-			void take_suffixes(std::vector<applied>& read)
+			/// The modifiers touching what was just read, added to `read`. After a number, a '*' that multiplies is not one.
+			void take_suffixes(std::vector<applied>& read, bool number)
 			{
-				while (!at_end() && !peek()->space_before && modifier_at())
+				while (!at_end() && !peek()->space_before && modifier_at() && !(number && multiplies_at(0)))
 					read.push_back(take_modifier(side::after));
 			}
 
@@ -152,11 +152,31 @@ namespace protospid::detail
 
 			location here() const { return at_end() ? end : tokens[pos].loc(); }
 
+			/// Whether the token at `offset` is a modifier of what is before it.
+			bool modified_at(std::size_t offset) const { return modifier_at(offset) && !peek(offset)->space_before && !multiplies_at(offset); }
+
+			/// Whether the token at `offset` is a '*' with a value after it.
+			bool multiplies_at(std::size_t offset) const
+			{
+				const auto* sign = peek(offset);
+				const auto* next = peek(offset + 1);
+				return sign && next && sign->is_symbol(lex::asterisk) &&
+				       (next->is<token::number>() || next->is<token::function>() || next->is<token::group>() || next->expands() || negative_at(offset + 1));
+			}
+
+			/// Whether the token at `offset` is a '-' that makes the number it touches negative.
+			bool negative_at(std::size_t offset) const
+			{
+				const auto* sign = peek(offset);
+				const auto* number = peek(offset + 1);
+				return sign && number && sign->is_symbol(lex::hyphen) && number->is<token::number>() && !number->space_before;
+			}
+
 			/// Whether a term, with or without modifiers before it, is next.
 			bool at_term() const
 			{
 				const auto* named = peek(prefixes());
-				return named && is_term(*named);
+				return named && (is_term(*named) || negative_at(prefixes()));
 			}
 
 			/// Reads the term `at_term` found, and puts the modifiers of `outer` on it too.
@@ -166,23 +186,40 @@ namespace protospid::detail
 				result.loc = here();
 				auto read = take_prefixes();
 
+				const bool negative = negative_at(0);
+				if (negative)
+					advance();
+
 				const token& t = advance();
 				if (const auto* word = t.as<token::word>())
 					result.value = *word;
-				else if (const auto* number = t.as<token::number>())
+				else if (auto number = t.as<token::number>() ? std::optional{ *t.as<token::number>() } : std::nullopt) {
+					if (negative)
+						std::visit([](auto& value) { value = -value; }, number->value);
 					result.value = *number;
-				else if (const auto* plugin = t.as<token::plugin>())
+				} else if (const auto* plugin = t.as<token::plugin>())
 					result.value = *plugin;
 				else if (const auto* form = t.as<token::form_ref>())
 					result.value = *form;
 				else
 					result.value = *t.as<token::ref>();
-				result.text = t.text;
+				result.text = negative ? std::format("-{}", t.text) : std::string{ t.text };
 
-				take_suffixes(read);
+				take_suffixes(read, t.is<token::number>());
+				if (t.is<token::number>() && (goes_on_words_only(read) || goes_on_words_only(outer)))
+					result.value = token::word{ result.text, false, false, std::nullopt };
 				apply(result.marked, kind_of(result.value), read, modifiers);
 				apply(result.marked, kind_of(result.value), outer, modifiers);
 				return result;
+			}
+
+			/// Whether there is a modifier that a number can't take and a word can: `*5` is a word ending with "5".
+			bool goes_on_words_only(std::span<const applied> read) const
+			{
+				return std::ranges::any_of(read, [&](const applied& m) {
+					const auto kinds = static_cast<std::uint8_t>(modifiers[m.index].kinds);
+					return !allows(kinds, static_cast<std::uint8_t>(on::number)) && allows(kinds, static_cast<std::uint8_t>(on::word));
+				});
 			}
 
 			/// What can't start here: an expansion, an operator, or anything else.
@@ -213,7 +250,7 @@ namespace protospid::detail
 			};
 
 			/// All of `tokens` as one expression, its kinds not checked yet.
-			expression read(std::span<const token> tokens, location end)
+			syntax_tree read(std::span<const token> tokens, location end)
 			{
 				cursor c{ tokens, end, modifiers };
 				auto   result = read_any(c);
@@ -231,7 +268,7 @@ namespace protospid::detail
 			};
 
 			/// Checks that `node` fits its use and picks the version of each function. Returns whether it is a `list` call.
-			bool check(expression& node, use as, terms plain_terms)
+			bool check(syntax_tree& node, use as, terms plain_terms)
 			{
 				switch (node.kind) {
 				case op::any:
@@ -244,6 +281,8 @@ namespace protospid::detail
 					return false;
 				case op::add:
 				case op::subtract:
+				case op::multiply:
+				case op::divide:
 					if (as == use::condition)
 						throw diagnostic::syntax_unused_math(node.loc);
 					for (auto& child : node.children)
@@ -259,7 +298,7 @@ namespace protospid::detail
 						const bool left = check(node.children[0], side, plain_terms);
 						const bool right = check(node.children[1], side, plain_terms);
 						if (left && right) {
-							const auto& matched = std::get<call>(*node.children[1].value);
+							const auto& matched = std::get<call_node>(*node.children[1].value);
 							throw diagnostic::syntax_not_comparable(functions[matched.function].name, matched.loc);
 						}
 						return false;
@@ -268,7 +307,7 @@ namespace protospid::detail
 			}
 
 			/// Puts an `each` around every condition that has slots.
-			void repeat(expression& node)
+			void repeat(syntax_tree& node)
 			{
 				if (node.kind == op::any || node.kind == op::all || node.kind == op::negate) {
 					for (auto& child : node.children)
@@ -279,7 +318,7 @@ namespace protospid::detail
 				std::vector<term*> slots;
 				collect_slots(node, slots);
 
-				std::vector<expression> choices;
+				std::vector<syntax_tree> choices;
 				choices.reserve(slots.size());
 				for (std::size_t i = 0; i < slots.size(); ++i) {
 					auto& index = std::get<slot>(slots[i]->value).index;
@@ -336,7 +375,7 @@ namespace protospid::detail
 			}
 
 			/// The values of an expansion token. The modifiers of `outer` go on each of them.
-			expression expand(const token& t, reading as, std::span<const applied> outer = {})
+			syntax_tree expand(const token& t, reading as, std::span<const applied> outer = {})
 			{
 				if (const auto* block = t.as<token::expansion>())
 					return read_expansion(block->contents, closing(t), t.loc(), as, outer);
@@ -351,7 +390,7 @@ namespace protospid::detail
 			}
 
 			/// The values of the slot `index`, in the order written. Only `,` may separate them.
-			static void write_out(const expression& values, std::vector<term>& to)
+			static void write_out(const syntax_tree& values, std::vector<term>& to)
 			{
 				if (values.kind == op::leaf) {
 					to.push_back(*values.template as<term>());
@@ -363,7 +402,7 @@ namespace protospid::detail
 					write_out(child, to);
 			}
 
-			const expression& values_of(std::size_t index) const { return expansions[index]; }
+			const syntax_tree& values_of(std::size_t index) const { return expansions[index]; }
 
 		private:
 			std::span<const function_info> functions;
@@ -371,10 +410,20 @@ namespace protospid::detail
 			std::vector<diagnostic>&       warnings;
 
 			/// What each slot stands for, by its index until `repeat` renumbers them.
-			std::vector<expression> expansions{};
+			std::vector<syntax_tree> expansions{};
 
 			/// Inside an expansion, so the calls read can't have one of their own.
 			bool expanding{ false };
+
+			/// The brackets or the expansion being read stand where a number goes.
+			bool used_as_number{ false };
+
+			/// Whether what is at `offset` does something with a number before it.
+			static bool number_follows(const cursor& c, std::size_t offset)
+			{
+				const auto* t = c.peek(offset);
+				return t && (comparison_of(*t) || t->is_symbol(lex::plus) || t->is_symbol(lex::hyphen) || t->is_symbol(lex::slash) || c.multiplies_at(offset));
+			}
 
 			/// Whether an expansion, with or without modifiers before it, is next.
 			static bool at_expansion(const cursor& c)
@@ -389,11 +438,11 @@ namespace protospid::detail
 			}
 
 			/// Reads the expansion `at_expansion` found, with its modifiers.
-			expression expand_next(cursor& c, reading as)
+			syntax_tree expand_next(cursor& c, reading as)
 			{
 				auto         read = c.take_prefixes();
 				const token& t = c.advance();
-				c.take_suffixes(read);
+				c.take_suffixes(read, true);
 				return expand(t, as, read);
 			}
 
@@ -421,13 +470,13 @@ namespace protospid::detail
 				return at_expansion(c) ? read_slot(c, reading::argument) : c.read_term();
 			}
 
-			static void collect_slots(expression& node, std::vector<term*>& slots)
+			static void collect_slots(syntax_tree& node, std::vector<term*>& slots)
 			{
 				if (node.value) {
 					if (auto* value = std::get_if<term>(&*node.value)) {
 						if (std::holds_alternative<slot>(value->value))
 							slots.push_back(value);
-					} else if (auto* c = std::get_if<call>(&*node.value)) {
+					} else if (auto* c = std::get_if<call_node>(&*node.value)) {
 						for (auto& argument : c->arguments) {
 							for (auto& part : argument) {
 								if (std::holds_alternative<slot>(part.value))
@@ -440,7 +489,7 @@ namespace protospid::detail
 					collect_slots(child, slots);
 			}
 
-			expression read_expansion(std::span<const token> tokens, location end, location at, reading as, std::span<const applied> outer)
+			syntax_tree read_expansion(std::span<const token> tokens, location end, location at, reading as, std::span<const applied> outer)
 			{
 				if (tokens.empty())
 					throw diagnostic::syntax_empty_expansion(at);
@@ -454,26 +503,26 @@ namespace protospid::detail
 				return result;
 			}
 
-			expression read_choices(cursor& c, reading as, std::span<const applied> outer)
+			syntax_tree read_choices(cursor& c, reading as, std::span<const applied> outer)
 			{
 				return read_choice_chain(c, as, outer, op::any, lex::comma, &expression_reader::read_joined);
 			}
 
-			expression read_joined(cursor& c, reading as, std::span<const applied> outer)
+			syntax_tree read_joined(cursor& c, reading as, std::span<const applied> outer)
 			{
 				return read_choice_chain(c, as, outer, op::all, lex::and_, &expression_reader::read_choice);
 			}
 
-			using choice_reader = expression (expression_reader::*)(cursor&, reading, std::span<const applied>);
+			using choice_reader = syntax_tree (expression_reader::*)(cursor&, reading, std::span<const applied>);
 
-			expression read_choice_chain(cursor& c, reading as, std::span<const applied> outer, op kind, lex::type separator, choice_reader part)
+			syntax_tree read_choice_chain(cursor& c, reading as, std::span<const applied> outer, op kind, lex::type separator, choice_reader part)
 			{
 				auto first = (this->*part)(c, as, outer);
 				if (!c.next_is(separator))
 					return first;
 
 				const auto              loc = first.loc;
-				std::vector<expression> parts;
+				std::vector<syntax_tree> parts;
 				parts.push_back(std::move(first));
 				while (c.next_is(separator)) {
 					c.advance();
@@ -482,14 +531,17 @@ namespace protospid::detail
 				return make_node(kind, loc, std::move(parts));
 			}
 
-			expression read_choice(cursor& c, reading as, std::span<const applied> outer)
+			syntax_tree read_choice(cursor& c, reading as, std::span<const applied> outer)
 			{
 				if (c.at_end() || c.next_is(lex::comma) || c.next_is(lex::and_))
 					throw diagnostic::syntax_empty_item(c.here());
 
-				if (c.next_is(lex::hyphen)) {
+				if (c.next_is(lex::hyphen) && !(as != reading::fragment && c.negative_at(0))) {
 					const auto loc = c.advance().loc();
-					return make_node(op::negate, loc, { read_choice(c, as, outer) });
+					auto       operand = read_choice(c, as, outer);
+					if (as == reading::operand && is_negated_value(c, operand, false))
+						return minus(std::move(operand), loc);
+					return make_node(op::negate, loc, { std::move(operand) });
 				}
 
 				const token& t = *c.peek(c.prefixes());
@@ -498,7 +550,7 @@ namespace protospid::detail
 				if (t.is<token::expanding_name>() && as != reading::fragment) {
 					auto read = c.take_prefixes();
 					c.advance();
-					c.take_suffixes(read);
+					c.take_suffixes(read, true);
 					read.insert(read.end(), outer.begin(), outer.end());
 					return expand(t, as, read);
 				}
@@ -519,6 +571,10 @@ namespace protospid::detail
 				// A number with a modifier is a term.
 				if (as == reading::operand && t.is<token::number>() && !c.prefixes() && outer.empty() && !suffixed(c))
 					return leaf(value_of(c.advance()), loc);
+				if (as == reading::operand && c.negative_at(0) && outer.empty() && !c.modified_at(2)) {
+					c.advance();
+					return leaf(-value_of(c.advance()), loc);
+				}
 
 				if (!c.at_term())
 					throw diagnostic::syntax_expansion_content(std::format("'{}' is not a value", t.text), loc);
@@ -529,27 +585,27 @@ namespace protospid::detail
 			/// Whether a modifier touches the token that is next.
 			static bool suffixed(const cursor& c)
 			{
-				return c.modifier_at(1) && !c.peek(1)->space_before;
+				return c.modified_at(1);
 			}
 
 			/// A call and the modifiers after its `)`, and those of `outer`.
-			expression read_marked_call(cursor& c, std::span<const applied> outer = {})
+			syntax_tree read_marked_call(cursor& c, std::span<const applied> outer = {})
 			{
 				if (c.prefixes())
 					throw diagnostic::syntax_wrong_modifier("A call takes modifiers only after its ')'", c.here());
 
 				auto                 result = read_call(c.advance());
 				std::vector<applied> read;
-				c.take_suffixes(read);
+				c.take_suffixes(read, true);
 
-				auto& marked = std::get<call>(*result.value).marked;
+				auto& marked = std::get<call_node>(*result.value).marked;
 				apply(marked, on::call, read, modifiers);
 				apply(marked, on::call, outer, modifiers);
 				return result;
 			}
 
 			/// A name built from `pieces`, one value for every combination of their expansions, the leftmost outermost.
-			expression read_name(std::span<const token> pieces, std::size_t index, const std::string& prefix, location at, reading as, std::span<const applied> outer)
+			syntax_tree read_name(std::span<const token> pieces, std::size_t index, const std::string& prefix, location at, reading as, std::span<const applied> outer)
 			{
 				if (index == pieces.size()) {
 					term built;
@@ -573,7 +629,7 @@ namespace protospid::detail
 			}
 
 			/// `parts` with each of them completed to a name.
-			expression build_names(const expression& parts, std::span<const token> pieces, std::size_t index, const std::string& prefix, location at, reading as,
+			syntax_tree build_names(const syntax_tree& parts, std::span<const token> pieces, std::size_t index, const std::string& prefix, location at, reading as,
 				std::span<const applied> outer)
 			{
 				if (parts.kind == op::leaf) {
@@ -584,14 +640,14 @@ namespace protospid::detail
 					return read_name(pieces, index + 1, prefix + (word ? word->text : part.text), at, as, outer);
 				}
 
-				std::vector<expression> children;
+				std::vector<syntax_tree> children;
 				for (const auto& child : parts.children)
 					children.push_back(build_names(child, pieces, index, prefix, at, as, outer));
 				return make_node(parts.kind, at, std::move(children));
 			}
 
 			/// Gives every value of a shared-plugin expansion its owner.
-			void own(expression& values, const token::plugin& owner, std::span<const applied> outer)
+			void own(syntax_tree& values, const token::plugin& owner, std::span<const applied> outer)
 			{
 				if (values.kind != op::leaf) {
 					for (auto& child : values.children)
@@ -620,35 +676,35 @@ namespace protospid::detail
 				apply(value.marked, on::form_ref, outer, modifiers);
 			}
 
-			static expression make_node(op kind, location loc, std::vector<expression> children)
+			static syntax_tree make_node(op kind, location loc, std::vector<syntax_tree> children)
 			{
 				return { kind, std::move(children), std::nullopt, loc };
 			}
 
 			template <class T>
-			static expression leaf(T value, location loc)
+			static syntax_tree leaf(T value, location loc)
 			{
 				return { op::leaf, {}, std::move(value), loc };
 			}
 
-			expression read_any(cursor& c)
+			syntax_tree read_any(cursor& c)
 			{
 				return read_chain(c, op::any, lex::comma, &expression_reader::read_all);
 			}
 
-			expression read_all(cursor& c)
+			syntax_tree read_all(cursor& c)
 			{
 				return read_chain(c, op::all, lex::and_, &expression_reader::read_negation);
 			}
 
-			expression read_chain(cursor& c, op kind, lex::type separator, expression (expression_reader::*part)(cursor&))
+			syntax_tree read_chain(cursor& c, op kind, lex::type separator, syntax_tree (expression_reader::*part)(cursor&))
 			{
 				auto first = (this->*part)(c);
 				if (!c.next_is(separator))
 					return first;
 
 				const auto              loc = first.loc;
-				std::vector<expression> parts;
+				std::vector<syntax_tree> parts;
 				parts.push_back(std::move(first));
 				while (c.next_is(separator)) {
 					c.advance();
@@ -657,18 +713,73 @@ namespace protospid::detail
 				return make_node(kind, loc, std::move(parts));
 			}
 
-			expression read_negation(cursor& c)
+			/// `-` is math in front of a number, a call that gives one, or arithmetic in a group, and "not" in front of anything
+			/// else. Modifiers don't change that, but in brackets something with one is "not": `-(23%)`.
+			syntax_tree read_negation(cursor& c)
 			{
-				if (!c.next_is(lex::hyphen))
+				if (!c.next_is(lex::hyphen) || c.negative_at(0))
 					return read_comparison(c);
 
 				const auto loc = c.advance().loc();
-				return make_node(op::negate, loc, { read_comparison(c) });
+				if (c.at_end() || (!c.peek()->is<token::group>() && !c.peek()->is<token::function>()))
+					return read_not(c, loc);
+
+				const bool bracketed = c.peek()->is<token::group>();
+				auto       operand = read_operand(c, false);
+				if (is_negated_value(c, operand, bracketed))
+					return read_comparison(c, minus(std::move(operand), loc));
+				return read_not(c, loc, std::move(operand));
 			}
 
-			expression read_comparison(cursor& c)
+			/// A "not" takes a whole comparison. One that isn't in brackets reads as if it took only what follows the '-'.
+			syntax_tree read_not(cursor& c, location loc, std::optional<syntax_tree> first = std::nullopt)
 			{
-				auto       left = read_sum(c, false);
+				const bool read_already = first.has_value();
+				const auto after_first = c.pos;
+				auto       operand = read_comparison(c, std::move(first));
+				// What was read already is bracketed or a call: it is compared here only if more was taken.
+				const bool compared = operand.kind >= op::equals && operand.kind <= op::greater_equal && (!read_already || c.pos != after_first);
+				if (compared)
+					warnings.push_back(diagnostic::syntax_unbracketed_not(loc));
+				return make_node(op::negate, loc, { std::move(operand) });
+			}
+
+			/// Whether `tree` can only be, or here is used as, a number.
+			bool is_negated_value(const cursor& c, const syntax_tree& tree, bool bracketed) const
+			{
+				if (!is_number(tree, bracketed))
+					return false;
+
+				// A function that also answers yes or no is a number only where something is done with it.
+				const auto* call = tree.template as<call_node>();
+				return !call || !version_of(*call, result::yes_no) || used_as_number || number_follows(c, 0);
+			}
+
+			bool is_number(const syntax_tree& tree, bool bracketed) const
+			{
+				if (tree.kind >= op::add && tree.kind <= op::divide)
+					return true;
+				if (tree.kind != op::leaf)
+					return false;
+				if (const auto* call = tree.template as<call_node>())
+					return !(bracketed && call->marked.any()) && version_of(*call, result::number).has_value();
+				return tree.template as<double>() != nullptr;
+			}
+
+			/// What a sign in front of a group makes: there is no operator for it, so it is taken from 0.
+			static syntax_tree minus(syntax_tree value, location loc)
+			{
+				if (value.kind == op::leaf) {
+					if (const auto* number = value.template as<double>())
+						return leaf(-*number, loc);
+				}
+				return make_node(op::subtract, loc, { leaf(0.0, loc), std::move(value) });
+			}
+
+			/// `first` is the first operand, if it is read already.
+			syntax_tree read_comparison(cursor& c, std::optional<syntax_tree> first = std::nullopt)
+			{
+				auto       left = read_sum(c, false, std::move(first));
 				const auto kind = c.at_end() ? std::nullopt : comparison_of(*c.peek());
 				if (!kind)
 					return left;
@@ -680,26 +791,40 @@ namespace protospid::detail
 				return make_node(*kind, loc, { std::move(left), std::move(right) });
 			}
 
-			expression read_sum(cursor& c, bool after_operator)
+			syntax_tree read_sum(cursor& c, bool after_operator, std::optional<syntax_tree> first = std::nullopt)
 			{
-				auto result = read_operand(c, after_operator);
+				auto result = read_product(c, after_operator, std::move(first));
 				while (c.next_is(lex::plus) || c.next_is(lex::hyphen)) {
 					const token& sign = c.advance();
 					const auto   kind = sign.is_symbol(lex::plus) ? op::add : op::subtract;
+					auto         right = read_product(c, true);
+					result = make_node(kind, sign.loc(), { std::move(result), std::move(right) });
+				}
+				return result;
+			}
+
+			syntax_tree read_product(cursor& c, bool after_operator, std::optional<syntax_tree> first = std::nullopt)
+			{
+				auto result = first ? std::move(*first) : read_operand(c, after_operator);
+				while (c.next_is(lex::asterisk) || c.next_is(lex::slash)) {
+					const token& sign = c.advance();
+					const auto   kind = sign.is_symbol(lex::asterisk) ? op::multiply : op::divide;
 					auto         right = read_operand(c, true);
 					result = make_node(kind, sign.loc(), { std::move(result), std::move(right) });
 				}
 				return result;
 			}
 
-			expression read_operand(cursor& c, bool after_operator)
+			syntax_tree read_operand(cursor& c, bool after_operator)
 			{
 				if (c.at_end())
 					throw diagnostic::syntax_missing_operand(c.end);
 
 				if (at_expansion(c)) {
 					const auto loc = c.here();
+					const auto outer = std::exchange(used_as_number, after_operator || number_follows(c, c.prefixes() + 1));
 					auto       value = read_slot(c, reading::operand);
+					used_as_number = outer;
 					return leaf(std::move(value), loc);
 				}
 
@@ -709,10 +834,19 @@ namespace protospid::detail
 				if (const auto* called = c.peek(c.prefixes()); called && called->is<token::function>())
 					return read_marked_call(c);
 
-				// After an operator `-` makes a negative number.
-				if (after_operator && t.is_symbol(lex::hyphen) && c.peek(1) && c.peek(1)->is<token::number>()) {
+				// A number's sign. After an operator it can't mean anything else, so there it may stand apart.
+				if (t.is_symbol(lex::hyphen) && c.peek(1) && c.peek(1)->is<token::number>() && (after_operator || c.negative_at(0)) && !c.modified_at(2)) {
 					c.advance();
 					return leaf(-value_of(c.advance()), loc);
+				}
+
+				if (t.is_symbol(lex::hyphen) && c.peek(1) && (c.peek(1)->is<token::group>() || c.peek(1)->is<token::function>())) {
+					c.advance();
+					const bool bracketed = c.peek()->is<token::group>();
+					auto       operand = read_operand(c, true);
+					if (!is_number(operand, bracketed))
+						throw diagnostic::syntax_unexpected(t.text, loc);
+					return minus(std::move(operand), loc);
 				}
 
 				if (t.is<token::number>() && !suffixed(c))
@@ -720,7 +854,12 @@ namespace protospid::detail
 
 				if (const auto* group = t.as<token::group>()) {
 					c.advance();
-					return read(group->contents, closing(t));
+					// Brackets change nothing: what is inside is used the way they are.
+					const bool number = after_operator || number_follows(c, 0) || (c.at_end() && used_as_number);
+					const auto outer = std::exchange(used_as_number, number);
+					auto       inner = read(group->contents, closing(t));
+					used_as_number = outer;
+					return inner;
 				}
 
 				if (c.at_term()) {
@@ -738,7 +877,7 @@ namespace protospid::detail
 				return std::visit([](auto value) { return static_cast<double>(value); }, t.as<token::number>()->value);
 			}
 
-			expression read_call(const token& t)
+			syntax_tree read_call(const token& t)
 			{
 				const auto& function = *t.as<token::function>();
 				if (function.name->expands())
@@ -770,10 +909,10 @@ namespace protospid::detail
 				if (found == functions.size())
 					throw diagnostic::syntax_argument_count(name->text, expected, arguments.size(), t.loc());
 
-				return leaf(call{ found, functions[found].result_, std::move(arguments), t.loc() }, t.loc());
+				return leaf(call_node{ found, functions[found].result_, std::move(arguments), t.loc() }, t.loc());
 			}
 
-			std::optional<std::size_t> version_of(const call& c, result wanted) const
+			std::optional<std::size_t> version_of(const call_node& c, result wanted) const
 			{
 				const auto& named = functions[c.function];
 				for (std::size_t i = 0; i < functions.size(); ++i) {
@@ -784,7 +923,7 @@ namespace protospid::detail
 				return std::nullopt;
 			}
 
-			bool check_leaf(expression& node, use as, terms plain_terms)
+			bool check_leaf(syntax_tree& node, use as, terms plain_terms)
 			{
 				if (std::holds_alternative<double>(*node.value)) {
 					if (as == use::condition)
@@ -799,7 +938,7 @@ namespace protospid::detail
 					return false;
 				}
 
-				auto&      c = std::get<call>(*node.value);
+				auto&      c = std::get<call_node>(*node.value);
 				const auto name = functions[c.function].name;
 				const auto pick = [&](result wanted) {
 					const auto version = version_of(c, wanted);
@@ -829,7 +968,7 @@ namespace protospid::detail
 			}
 
 			/// Checks every value of an expansion that is a whole condition or a side of a comparison.
-			bool check_choices(expression& values, use as, terms plain_terms)
+			bool check_choices(syntax_tree& values, use as, terms plain_terms)
 			{
 				if (values.kind != op::leaf) {
 					bool list = false;
@@ -866,7 +1005,7 @@ namespace protospid::detail
 		return advanced(t.loc(), t.text.size());
 	}
 
-	expression read_expression(std::span<const parser::token> tokens, location end, std::span<const function_info> functions, std::span<const modifier_info> modifiers,
+	syntax_tree read_expression(std::span<const parser::token> tokens, location end, std::span<const function_info> functions, std::span<const modifier_info> modifiers,
 		terms plain_terms, std::vector<diagnostic>& warnings)
 	{
 		expression_reader reader{ functions, modifiers, warnings };

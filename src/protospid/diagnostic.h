@@ -73,6 +73,7 @@ namespace protospid
 			syntax_bare_function,
 			syntax_not_a_condition,
 			syntax_ambiguous_term,  // warning
+			syntax_unbracketed_not,  // warning
 
 			/// Codes of a mod start here, see `mod_code`.
 			first_mod_code = 1000,
@@ -164,6 +165,7 @@ namespace protospid
 		static diagnostic syntax_bare_function(std::string_view name, const lexer::location& at);
 		static diagnostic syntax_not_a_condition(std::string_view text, const lexer::location& at);
 		static diagnostic syntax_ambiguous_term(std::string_view name, const lexer::location& at);
+		static diagnostic syntax_unbracketed_not(const lexer::location& at);
 	};
 
 	/// One line of a rendered diagnostic, to be logged at the level of `severity`.

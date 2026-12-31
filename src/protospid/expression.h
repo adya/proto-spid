@@ -62,6 +62,8 @@ namespace protospid
 		negate,
 		add,
 		subtract,
+		multiply,
+		divide,
 		equals,
 		less,
 		greater,
@@ -90,7 +92,7 @@ namespace protospid
 	};
 
 	/// A call of one of a mod's functions.
-	struct call
+	struct call_node
 	{
 		/// Which of the functions the expression was read with.
 		std::size_t function{};
@@ -101,7 +103,7 @@ namespace protospid
 		marks                 marked{};
 	};
 
-	using expression = expression_tree<std::variant<double, term, call>>;
+	using syntax_tree = expression_tree<std::variant<double, term, call_node>>;
 
 	/// A function as the expression reader knows it.
 	struct function_info
@@ -131,7 +133,7 @@ namespace protospid
 		location after(const parser::token& t);
 
 		/// Reads `tokens` as an expression, and throws what is wrong with it. `end` is where something missing at the end is reported.
-		expression read_expression(std::span<const parser::token> tokens, location end, std::span<const function_info> functions, std::span<const modifier_info> modifiers, terms plain_terms, std::vector<diagnostic>& warnings);
+		syntax_tree read_expression(std::span<const parser::token> tokens, location end, std::span<const function_info> functions, std::span<const modifier_info> modifiers, terms plain_terms, std::vector<diagnostic>& warnings);
 
 		/// Reads `tokens` as a single term.
 		term read_value(std::span<const parser::token> tokens, location end, std::span<const modifier_info> modifiers);

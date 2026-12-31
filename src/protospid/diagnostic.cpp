@@ -379,6 +379,12 @@ diagnostic diagnostic::syntax_ambiguous_term(std::string_view name, const protos
 		std::format("'{}' is also a function; quote it to mean the name, or add '()' to call the function", name), at };
 }
 
+diagnostic diagnostic::syntax_unbracketed_not(const protospid::lexer::location& at)
+{
+	return { code::syntax_unbracketed_not, severity::warning,
+		"'-' here is \"not\" of the whole comparison; write it as '-(...)' to make that clear", at };
+}
+
 diagnostic diagnostic::syntax_wrong_modifier(std::string_view reason, const protospid::lexer::location& at)
 {
 	return { code::syntax_wrong_modifier, severity::error, std::string{ reason }, at };

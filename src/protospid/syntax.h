@@ -50,7 +50,7 @@ namespace protospid
 		template <class Functions, terms Terms = terms::forbidden>
 		struct expression
 		{
-			using value_type = protospid::expression;
+			using value_type = protospid::syntax_tree;
 		};
 
 		/// Whatever `Read` makes of the tokens: `R Read(std::span<const parser::token>, location end)`, which throws a `diagnostic` for what it can't read.
@@ -133,7 +133,7 @@ namespace protospid
 		template <class Functions, terms Terms>
 		struct body_reader<body::expression<Functions, Terms>>
 		{
-			static protospid::expression read(std::span<const parser::token> tokens, location end, std::span<const modifier_info> modifiers, std::vector<diagnostic>& warnings)
+			static protospid::syntax_tree read(std::span<const parser::token> tokens, location end, std::span<const modifier_info> modifiers, std::vector<diagnostic>& warnings)
 			{
 				return read_expression(tokens, end, Functions::table, modifiers, Terms, warnings);
 			}
