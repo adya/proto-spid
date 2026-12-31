@@ -75,6 +75,14 @@ namespace protospid
 			syntax_ambiguous_term,  // warning
 			syntax_unbracketed_not,  // warning
 
+			record_expected_primary,
+			record_duplicate_line,
+			record_foreign_line,
+			record_exclusive_line,
+			record_unknown_annotation,
+			record_missing_value,
+			record_invalid_value,
+
 			/// Codes of a mod start here, see `mod_code`.
 			first_mod_code = 1000,
 		};
@@ -166,6 +174,14 @@ namespace protospid
 		static diagnostic syntax_not_a_condition(std::string_view text, const lexer::location& at);
 		static diagnostic syntax_ambiguous_term(std::string_view name, const lexer::location& at);
 		static diagnostic syntax_unbracketed_not(const lexer::location& at);
+
+		static diagnostic record_expected_primary(const lexer::location& at);
+		static diagnostic record_duplicate_line(const lexer::location& at);
+		static diagnostic record_foreign_line(const lexer::location& at);
+		static diagnostic record_exclusive_line(const lexer::location& at);
+		static diagnostic record_unknown_annotation(std::string_view text, const lexer::location& at);
+		static diagnostic record_missing_value(std::string message, const lexer::location& at);
+		static diagnostic record_invalid_value(std::string message, const lexer::location& at);
 	};
 
 	/// One line of a rendered diagnostic, to be logged at the level of `severity`.

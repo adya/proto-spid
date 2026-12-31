@@ -1,150 +1,528 @@
 #pragma once
-#include "protospid/context.h"
-#include "protospid/functions.h"
+#include "protospid/resolver/grouping.h"
+#include "protospid/patterns.h"
 
+/// How a mod declares what its configs look like: `record<T, lines...>` says which lines fill a `T`.
 namespace protospid
 {
-	/// What a declaration's header, the part before `=`, can be.
-	namespace header
+	/// `header = body`.
+	template <detail::pattern Header, detail::pattern Body, bool Primary, bool Repeatable>
+	struct declaration_line
 	{
-		/// The word `Name`.
-		template <fixed_string Name>
-		struct keyword
-		{
-			using value_type = std::monostate;
-			static constexpr std::string_view name = Name.view();
-		};
+		/// This line starts a record.
+		using primary = declaration_line<Header, Body, true, Repeatable>;
 
-		/// `Name(arguments)`.
-		template <fixed_string Name>
-		struct call
-		{
-			using value_type = std::vector<argument>;
-			static constexpr std::string_view name = Name.view();
-		};
-
-		/// Whatever `Read` accepts: `std::optional<R> Read(std::span<const parser::token>)`, empty if the header is not its own.
-		template <auto Read>
-		struct custom
-		{
-			using value_type = typename std::invoke_result_t<decltype(Read), std::span<const parser::token>>::value_type;
-		};
-	}
-
-	/// What a declaration's body, the part after `=`, can be.
-	namespace body
-	{
-		/// A single term.
-		struct value
-		{
-			using value_type = term;
-		};
-
-		/// Terms separated by `,`.
-		struct list
-		{
-			using value_type = std::vector<term>;
-		};
-
-		/// A condition made of the calls of `Functions`, numbers and, if allowed, plain terms.
-		template <class Functions, terms Terms = terms::forbidden>
-		struct expression
-		{
-			using value_type = protospid::syntax_tree;
-		};
-
-		/// Whatever `Read` makes of the tokens: `R Read(std::span<const parser::token>, location end)`, which throws a `diagnostic` for what it can't read.
-		template <auto Read>
-		struct custom
-		{
-			using value_type = std::invoke_result_t<decltype(Read), std::span<const parser::token>, location>;
-		};
-	}
-
-	/// A kind of declaration a mod has. `Key` is the mod's value for it.
-	template <auto Key, class Header, class Body, bool Repeatable = false>
-	struct declaration
-	{
-		using header_type = Header;
-		using body_type = Body;
-		static constexpr auto key = Key;
-		static constexpr bool repeats = Repeatable;
-
-		/// The same declaration, which an expansion in the header may write several of.
-		using repeatable = declaration<Key, Header, Body, true>;
+		/// This line may be in a record more than once.
+		using repeatable = declaration_line<Header, Body, Primary, true>;
 	};
 
-	/// An entry that is an annotation: its item has the tokens.
-	struct annotation
-	{};
-
-	/// An entry that has an error, already reported.
-	struct rejected
-	{};
-
-	/// An entry that is a declaration of kind `D`.
-	template <class D>
-	struct declared
+	/// `[content]`. `Flag` is a `bool` field that the line sets to `true`.
+	template <detail::pattern Content, bool Primary, bool Repeatable, auto... Flag>
+	struct annotation_line
 	{
-		static constexpr auto key = D::key;
+		using primary = annotation_line<Content, true, Repeatable, Flag...>;
+		using repeatable = annotation_line<Content, Primary, true, Flag...>;
+	};
 
-		typename D::header_type::value_type header{};
-		typename D::body_type::value_type   body{};
+	template <detail::pattern Header, detail::pattern Body>
+	using declaration = declaration_line<Header, Body, false, false>;
+
+	template <detail::pattern Content, auto... Flag>
+	using annotation = annotation_line<Content, false, false, Flag...>;
+
+	namespace detail
+	{
+		// -------------------------------------------------------------- fields
+
+		template <class Field>
+		struct field_traits;
+
+		template <class Pointer>
+		struct pointer_traits;
+
+		template <class Class, class Value>
+		struct pointer_traits<Value Class::*>
+		{
+			using class_type = Class;
+			using value_type = Value;
+		};
+
+		/// What a member holds: itself without `std::optional` and `located`.
+		template <class T>
+		struct held
+		{
+			using type = T;
+		};
+
+		template <class T>
+		struct held<std::optional<T>>
+		{
+			using type = typename held<T>::type;
+		};
+
+		template <class T>
+		struct held<located<T>>
+		{
+			using type = typename held<T>::type;
+		};
+
+		template <class T>
+		inline constexpr bool is_optional = false;
+
+		template <class T>
+		inline constexpr bool is_optional<std::optional<T>> = true;
+
+		template <class T>
+		inline constexpr bool is_located = false;
+
+		template <class T>
+		inline constexpr bool is_located<located<T>> = true;
+
+		template <class T>
+		inline constexpr bool is_vector = false;
+
+		template <class T>
+		inline constexpr bool is_vector<std::vector<T>> = true;
+
+		template <auto Member, auto Reader, auto Into, bool Defaulted, constant... Default>
+		struct field_traits<field_t<Member, Reader, Into, Defaulted, Default...>>
+		{
+			static constexpr auto member = Member;
+			static constexpr auto into = Into;
+			static constexpr bool has_into = !std::same_as<std::remove_cv_t<decltype(Into)>, std::nullptr_t>;
+			static constexpr bool defaulted = Defaulted;
+
+			using record_type = typename pointer_traits<std::remove_cv_t<decltype(Member)>>::class_type;
+			using member_type = typename pointer_traits<std::remove_cv_t<decltype(Member)>>::value_type;
+
+			static constexpr auto target_type()
+			{
+				if constexpr (has_into)
+					return std::type_identity<typename pointer_traits<std::remove_cv_t<decltype(Into)>>::value_type>{};
+				else
+					return std::type_identity<member_type>{};
+			}
+
+			/// The member the text goes to.
+			using value_type = typename decltype(target_type())::type;
+		};
+
+		template <auto Pointer>
+		using bare_field = field_t<Pointer, by_type{}, nullptr, false>;
+
+		// -------------------------------------------------- what patterns hold
+
+		template <class... Lists>
+		struct concat
+		{
+			using type = type_list<>;
+		};
+
+		template <class List>
+		struct concat<List>
+		{
+			using type = List;
+		};
+
+		template <class A, class B, class... Rest>
+		struct concat<A, B, Rest...>
+		{
+			using type = typename concat<typename list_join<A, B>::type, Rest...>::type;
+		};
+
+		template <class P>
+		inline constexpr bool is_word = false;
+		template <std::size_t N>
+		inline constexpr bool is_word<word_t<N>> = true;
+
+		template <class P>
+		inline constexpr bool is_member = false;
+		template <class T>
+		inline constexpr bool is_member<member_t<T>> = true;
+
+		template <class P>
+		inline constexpr bool is_field = false;
+		template <auto M, auto R, auto I, bool D, constant... V>
+		inline constexpr bool is_field<field_t<M, R, I, D, V...>> = true;
+
+		template <class P>
+		inline constexpr bool is_call_pattern = false;
+		template <std::size_t N, class... Parts>
+		inline constexpr bool is_call_pattern<call_t<N, Parts...>> = true;
+
+		template <class P>
+		inline constexpr bool is_fields = false;
+		template <auto S, class... Parts>
+		inline constexpr bool is_fields<fields_t<S, Parts...>> = true;
+
+		template <class P>
+		inline constexpr bool is_variadic = false;
+		template <class Part>
+		inline constexpr bool is_variadic<variadic_t<Part>> = true;
+
+		template <class P>
+		inline constexpr bool is_one_of = false;
+		template <class... Parts>
+		inline constexpr bool is_one_of<one_of_t<Parts...>> = true;
+
+		template <class R>
+		inline constexpr bool is_words = false;
+		template <auto C, std::size_t N>
+		inline constexpr bool is_words<words_t<C, N>> = true;
+
+		template <class R>
+		inline constexpr bool is_expression_reader = false;
+		template <class F, terms T>
+		inline constexpr bool is_expression_reader<expression_t<F, T>> = true;
+
+		/// The fields a pattern fills, as a list of their types.
+		template <auto P>
+		constexpr auto fields_in();
+
+		template <auto L>
+		constexpr auto fields_in_list()
+		{
+			if constexpr (std::same_as<std::remove_cv_t<decltype(L)>, list<>>) {
+				return type_list<>{};
+			} else {
+				return typename list_join<decltype(fields_in<L.head>()), decltype(fields_in_list<L.tail>())>::type{};
+			}
+		}
+
+		template <auto P>
+		constexpr auto fields_in()
+		{
+			using type = std::remove_cv_t<decltype(P)>;
+			if constexpr (is_member<type>) {
+				return type_list<bare_field<P.pointer>>{};
+			} else if constexpr (is_field<type>) {
+				return type_list<type>{};
+			} else if constexpr (is_call_pattern<type> || is_fields<type> || is_one_of<type>) {
+				return fields_in_list<P.parts>();
+			} else if constexpr (is_variadic<type>) {
+				return fields_in<P.part>();
+			} else {
+				return type_list<>{};
+			}
+		}
+
+		// ------------------------------------------------------------ matching
+
+		template <auto P>
+		constexpr bool is_literal();
+
+		template <auto L>
+		constexpr bool all_literal()
+		{
+			if constexpr (std::same_as<std::remove_cv_t<decltype(L)>, list<>>)
+				return true;
+			else
+				return is_literal<L.head>() && all_literal<L.tail>();
+		}
+
+		template <class Field>
+		struct reader_of;
+
+		template <auto M, auto R, auto I, bool D, constant... V>
+		struct reader_of<field_t<M, R, I, D, V...>>
+		{
+			static constexpr auto value = R;
+			using type = std::remove_cv_t<decltype(R)>;
+		};
+
+		/// Whether a field's reader takes the tokens themselves.
+		template <class Reader>
+		concept reads_tokens = std::invocable<Reader, std::span<const parser::token>> || std::invocable<Reader, std::span<const parser::token>, location>;
+
+		/// Calls a reader of tokens, with where they end if it takes that.
+		template <class Reader>
+		auto read_tokens(Reader read, std::span<const parser::token> tokens, location end)
+		{
+			if constexpr (std::invocable<Reader, std::span<const parser::token>, location>)
+				return read(tokens, end);
+			else
+				return read(tokens);
+		}
+
+		template <auto P>
+		constexpr bool is_literal()
+		{
+			using type = std::remove_cv_t<decltype(P)>;
+			if constexpr (is_word<type> || is_call_pattern<type>) {
+				return true;
+			} else if constexpr (is_field<type>) {
+				return is_words<typename reader_of<type>::type>;
+			} else if constexpr (is_one_of<type>) {
+				return all_literal<P.parts>();
+			} else {
+				return false;
+			}
+		}
+
+		template <auto P>
+		bool matches(const head& written);
+
+		template <auto L>
+		bool matches_any(const head& written)
+		{
+			if constexpr (std::same_as<std::remove_cv_t<decltype(L)>, list<>>)
+				return false;
+			else
+				return matches<L.head>(written) || matches_any<L.tail>(written);
+		}
+
+		template <auto P>
+		bool matches(const head& written)
+		{
+			using type = std::remove_cv_t<decltype(P)>;
+			if constexpr (is_word<type>) {
+				return !written.is_call && utils::iequals(written.name, P.text.view());
+			} else if constexpr (is_call_pattern<type>) {
+				return written.is_call && utils::iequals(written.name, P.name.view());
+			} else if constexpr (is_field<type>) {
+				using reader = typename reader_of<type>::type;
+				constexpr auto read = reader_of<type>::value;
+				if constexpr (is_words<reader>) {
+					return !written.is_call && std::ranges::any_of(read.words, [&](const word_text& w) { return utils::iequals(written.name, w.view()); });
+				} else if constexpr (reads_tokens<reader>) {
+					// A reader of tokens may decline a header with an empty optional.
+					const auto end = written.tokens.empty() ? location{ 0, 0, 0 } : after(written.tokens.back());
+					if constexpr (requires { read_tokens(read, written.tokens, end).has_value(); })
+						return read_tokens(read, written.tokens, end).has_value();
+					else
+						return true;
+				} else {
+					return true;
+				}
+			} else if constexpr (is_one_of<type>) {
+				return matches_any<P.parts>(written);
+			} else {
+				return true;
+			}
+		}
+
+		template <auto P>
+		void add_names(std::vector<std::string_view>& keywords, std::vector<std::string_view>& calls);
+
+		template <auto L>
+		void add_names_of(std::vector<std::string_view>& keywords, std::vector<std::string_view>& calls)
+		{
+			if constexpr (!std::same_as<std::remove_cv_t<decltype(L)>, list<>>) {
+				add_names<L.head>(keywords, calls);
+				add_names_of<L.tail>(keywords, calls);
+			}
+		}
+
+		template <auto P>
+		void add_names(std::vector<std::string_view>& keywords, std::vector<std::string_view>& calls)
+		{
+			using type = std::remove_cv_t<decltype(P)>;
+			if constexpr (is_word<type>) {
+				keywords.push_back(P.text.view());
+			} else if constexpr (is_call_pattern<type>) {
+				calls.push_back(P.name.view());
+			} else if constexpr (is_field<type>) {
+				if constexpr (is_words<typename reader_of<type>::type>) {
+					static constexpr auto read = reader_of<type>::value;
+					for (const auto& word : read.words)
+						keywords.push_back(word.view());
+				}
+			} else if constexpr (is_one_of<type>) {
+				add_names_of<P.parts>(keywords, calls);
+			}
+		}
+
+		// --------------------------------------------------------------- lines
+
+		template <class Line>
+		struct line_traits;
+
+		template <detail::pattern Header, detail::pattern Body, bool Primary, bool Repeatable>
+		struct line_traits<declaration_line<Header, Body, Primary, Repeatable>>
+		{
+			static constexpr bool annotation = false;
+			static constexpr bool primary = Primary;
+			static constexpr bool repeatable = Repeatable;
+
+			static constexpr auto header = Header.value;
+			static constexpr auto body = Body.value;
+
+			using fields = typename list_join<decltype(fields_in<Header.value>()), decltype(fields_in<Body.value>())>::type;
+		};
+
+		template <detail::pattern Content, bool Primary, bool Repeatable, auto... Flag>
+		struct line_traits<annotation_line<Content, Primary, Repeatable, Flag...>>
+		{
+			static constexpr bool annotation = true;
+			static constexpr bool primary = Primary;
+			static constexpr bool repeatable = Repeatable;
+
+			static constexpr auto header = Content.value;
+
+			using flags = type_list<std::remove_cvref_t<decltype(Flag)>...>;
+			using fields = typename list_join<decltype(fields_in<Content.value>()), flags>::type;
+		};
+
+		template <class Member>
+		inline char member_key{};
+
+		template <auto Member>
+		struct member_tag
+		{};
+
+		/// The same address for the same member pointer.
+		template <auto Member>
+		inline constexpr const void* key_of = &member_key<member_tag<Member>>;
+
+		template <class Alternative, class Variant>
+		inline constexpr std::size_t alternative_index = 0;
+
+		template <class Alternative, class... Ts>
+		inline constexpr std::size_t alternative_index<Alternative, std::variant<Ts...>> = [] {
+			constexpr bool found[]{ std::same_as<Alternative, Ts>... };
+			std::size_t    i = 0;
+			while (i < sizeof...(Ts) && !found[i])
+				++i;
+			return i;
+		}();
+
+		template <class Fields>
+		struct claims_of;
+
+		template <class... Fields>
+		struct claims_of<type_list<Fields...>>
+		{
+			static constexpr std::size_t count = (std::size_t{ field_traits<Fields>::has_into } + ... + 0);
+
+			static std::span<const claim> get()
+			{
+				static const std::array<claim, count> claims = [] {
+					std::array<claim, count> result{};
+					std::size_t              next = 0;
+					const auto               add = [&]<class F>(std::type_identity<F>) {
+						using traits = field_traits<F>;
+						if constexpr (traits::has_into) {
+							using alternative = typename pointer_traits<std::remove_cv_t<decltype(traits::into)>>::class_type;
+							using variant = typename held<typename traits::member_type>::type;
+							static_assert(alternative_index<alternative, variant> < std::variant_size_v<variant>, "'into' names a member of a type the variant doesn't have");
+							result[next++] = { key_of<traits::member>, alternative_index<alternative, variant> };
+						}
+					};
+					(add(std::type_identity<Fields>{}), ...);
+					return result;
+				}();
+				return claims;
+			}
+		};
+
+		template <class Line>
+		line_info info_of()
+		{
+			using traits = line_traits<Line>;
+			static constexpr auto header = traits::header;
+			return { traits::annotation, traits::primary, traits::repeatable, is_literal<header>(), &matches<header>,
+				claims_of<typename traits::fields>::get(), &add_names<header> };
+		}
+
+		// -------------------------------------------------------------- checks
+
+		/// Whether two fields may be in one record without filling the same thing.
+		template <class A, class B>
+		constexpr bool distinct_fields()
+		{
+			using a = field_traits<A>;
+			using b = field_traits<B>;
+			if constexpr (!std::same_as<std::remove_cv_t<decltype(a::member)>, std::remove_cv_t<decltype(b::member)>>) {
+				return true;
+			} else if constexpr (a::member != b::member) {
+				return true;
+			} else if constexpr (!a::has_into || !b::has_into) {
+				return false;
+			} else if constexpr (!std::same_as<std::remove_cv_t<decltype(a::into)>, std::remove_cv_t<decltype(b::into)>>) {
+				return true;
+			} else {
+				return a::into != b::into;
+			}
+		}
+
+		template <class List>
+		struct all_distinct : std::true_type
+		{};
+
+		template <class Head, class... Tail>
+		struct all_distinct<type_list<Head, Tail...>> :
+			std::bool_constant<(distinct_fields<Head, Tail>() && ...) && all_distinct<type_list<Tail...>>::value>
+		{};
+
+		template <class Field>
+		constexpr bool accumulates()
+		{
+			using value = typename held<typename field_traits<Field>::value_type>::type;
+			// A condition is the only tree a member can hold.
+			return is_vector<value> || requires(value v) { v.kind; v.children; };
+		}
+
+		template <class Fields>
+		inline constexpr bool all_accumulate = false;
+
+		template <class... Fields>
+		inline constexpr bool all_accumulate<type_list<Fields...>> = (accumulates<Fields>() && ...);
+
+		template <class Line>
+		constexpr bool can_repeat()
+		{
+			if constexpr (line_traits<Line>::repeatable)
+				return all_accumulate<typename line_traits<Line>::fields>;
+			else
+				return true;
+		}
+
+		// -------------------------------------------------------------- syntax
+
+		/// What a resolver reads by: the kinds of record of a syntax and the modifiers of its terms.
+		template <class Modifiers, class... Records>
+		struct syntax_of
+		{
+			using modifier_list = Modifiers;
+			using record_list = type_list<Records...>;
+
+			static std::array<kind_info, sizeof...(Records)> kinds() { return { kind_info{ Records::lines() }... }; }
+		};
+	}
+
+	/// The lines that fill a `T`. A `::primary` line starts a new one when the current one can't take it.
+	/// `resolver{ record<...>{} }` reads files of this one kind of record.
+	template <class T, class... Lines>
+	struct record : detail::syntax_of<modifiers<>, record<T, Lines...>>
+	{
+		using value_type = T;
+		using line_types = type_list<Lines...>;
+
+		template <class Modifiers>
+		using with = detail::syntax_of<Modifiers, record>;
+
+		static_assert((detail::line_traits<Lines>::primary || ...), "a record has at least one '::primary' line");
+		static_assert((detail::can_repeat<Lines>() && ...), "a '::repeatable' line needs members that hold several values: vectors or conditions");
+		static_assert(detail::all_distinct<typename detail::concat<typename detail::line_traits<Lines>::fields...>::type>::value,
+			"two lines are bound to one member");
+
+		static std::span<const detail::line_info> lines()
+		{
+			static const std::array<detail::line_info, sizeof...(Lines)> infos{ detail::info_of<Lines>()... };
+			return infos;
+		}
+	};
+
+	/// A syntax with several kinds of record: `syntax<first, second>`, and `::with<modifiers<...>>` if terms take modifiers.
+	template <class... Records>
+	struct syntax : detail::syntax_of<modifiers<>, Records...>
+	{
+		template <class Modifiers>
+		using with = detail::syntax_of<Modifiers, Records...>;
 	};
 
 	namespace detail
 	{
-		template <class Header>
-		struct header_traits
-		{
-			static constexpr int              form = 0;
-			static constexpr std::string_view name{};
-		};
-
-		template <fixed_string Name>
-		struct header_traits<header::keyword<Name>>
-		{
-			static constexpr int              form = 1;
-			static constexpr std::string_view name = header::keyword<Name>::name;
-		};
-
-		template <fixed_string Name>
-		struct header_traits<header::call<Name>>
-		{
-			static constexpr int              form = 2;
-			static constexpr std::string_view name = header::call<Name>::name;
-		};
-
-		template <class Body>
-		struct body_reader;
-
-		template <>
-		struct body_reader<body::value>
-		{
-			static term read(std::span<const parser::token> tokens, location end, std::span<const modifier_info> modifiers, std::vector<diagnostic>&) { return read_value(tokens, end, modifiers); }
-		};
-
-		template <>
-		struct body_reader<body::list>
-		{
-			static std::vector<term> read(std::span<const parser::token> tokens, location end, std::span<const modifier_info> modifiers, std::vector<diagnostic>&) { return read_list(tokens, end, modifiers); }
-		};
-
-		template <class Functions, terms Terms>
-		struct body_reader<body::expression<Functions, Terms>>
-		{
-			static protospid::syntax_tree read(std::span<const parser::token> tokens, location end, std::span<const modifier_info> modifiers, std::vector<diagnostic>& warnings)
-			{
-				return read_expression(tokens, end, Functions::table, modifiers, Terms, warnings);
-			}
-		};
-
-		template <auto Read>
-		struct body_reader<body::custom<Read>>
-		{
-			static auto read(std::span<const parser::token> tokens, location end, std::span<const modifier_info>, std::vector<diagnostic>&) { return Read(tokens, end); }
-		};
-
 		/// The two sides of a declaration.
 		struct sides
 		{
@@ -157,236 +535,7 @@ namespace protospid
 
 		sides split(const parser::item& declaration);
 
-		/// Whether the header is the single word `name`.
-		bool is_keyword(std::span<const parser::token> header, std::string_view name);
-
-		/// Whether the header is a call of `name`.
-		bool is_call(std::span<const parser::token> header, std::string_view name);
-
-		/// The arguments of a header that is `name(...)`.
-		std::optional<std::vector<argument>> call_arguments(std::span<const parser::token> header, std::string_view name, std::span<const modifier_info> modifiers);
-
-		/// Throws what is wrong with a header that no declaration took. `keywords` and `calls` are the names that are declared in that form.
+		/// Throws what is wrong with a header that no line took. `keywords` and `calls` are the names that are declared in that form.
 		[[noreturn]] void reject_header(std::span<const parser::token> header, std::span<const std::string_view> keywords, std::span<const std::string_view> calls);
 	}
-
-	/// The pipeline stage that reads the parser's items with a mod's declarations. Keywords are matched first, then the rest in the declared order.
-	/// A header with expansions that no custom header takes gives an entry for each header it stands for, all with the same item.
-	template <class Modifiers, class... Declarations>
-	struct syntax_stage
-	{
-		struct entry
-		{
-			/// Of `output::items`.
-			std::size_t item{};
-
-			std::variant<annotation, rejected, declared<Declarations>...> content{};
-		};
-
-		struct output
-		{
-			std::vector<parser::item>     items{};
-			std::vector<entry>            entries{};
-			std::vector<std::string_view> lines{};
-		};
-
-		output operator()(parser::output parsed, file_context& context) const
-		{
-			output result{ std::move(parsed.items), {}, std::move(parsed.lines) };
-			result.entries.reserve(result.items.size());
-
-			std::vector<diagnostic> warnings;
-			for (std::size_t i = 0; i < result.items.size(); ++i) {
-				const auto& item = result.items[i];
-				if (item.malformed) {
-					result.entries.push_back({ i, rejected{} });
-				} else if (item.is_annotation()) {
-					result.entries.push_back({ i, annotation{} });
-				} else {
-					const auto first = result.entries.size();
-					try {
-						declare(i, item, result.entries, warnings);
-					} catch (const diagnostic& error) {
-						context.report(error);
-						result.entries.resize(first);
-						result.entries.push_back({ i, rejected{} });
-					}
-				}
-				report_once(warnings, context);
-			}
-			return result;
-		}
-
-	private:
-		/// A body read for several headers warns the same each time.
-		static void report_once(std::vector<diagnostic>& warnings, file_context& context)
-		{
-			for (auto it = warnings.begin(); it != warnings.end(); ++it) {
-				const bool repeated = std::any_of(warnings.begin(), it, [&](const diagnostic& earlier) {
-					return earlier.code_ == it->code_ && earlier.location.pos() == it->location.pos() && earlier.message == it->message;
-				});
-				if (!repeated)
-					context.report(*it);
-			}
-			warnings.clear();
-		}
-
-		static void declare(std::size_t index, const parser::item& item, std::vector<entry>& entries, std::vector<diagnostic>& warnings)
-		{
-			const auto sides = detail::split(item);
-			entry      read{ index, rejected{} };
-
-			// Custom headers get an expansion as it is written.
-			if ((match_custom<Declarations>(sides, read, warnings) || ...)) {
-				entries.push_back(std::move(read));
-				return;
-			}
-
-			if (const auto choices = detail::expand_header(sides.header, Modifiers::table)) {
-				for (const auto& choice : *choices) {
-					if (!(match_choice<Declarations>(choice, sides, read, warnings) || ...))
-						reject({ &choice.name, 1 });
-					entries.push_back(read);
-				}
-				return;
-			}
-
-			const bool taken = (match<Declarations, true>(sides, read, warnings) || ...) || (match<Declarations, false>(sides, read, warnings) || ...);
-			if (!taken)
-				reject(sides.header);
-			entries.push_back(std::move(read));
-		}
-
-		[[noreturn]] static void reject(std::span<const parser::token> header)
-		{
-			std::vector<std::string_view> keywords;
-			std::vector<std::string_view> calls;
-			(add_name<Declarations>(keywords, calls), ...);
-			detail::reject_header(header, keywords, calls);
-		}
-
-		template <class D>
-		static bool match_custom(const detail::sides& sides, entry& read, std::vector<diagnostic>& warnings)
-		{
-			using header_type = typename D::header_type;
-			if constexpr (detail::header_traits<header_type>::form != 0) {
-				return false;
-			} else {
-				if (!std::ranges::any_of(sides.header, [](const parser::token& t) { return has_expansion(t); }))
-					return false;
-				auto header = read_custom(header_type{}, sides.header);
-				if (!header)
-					return false;
-				fill<D>(std::move(*header), sides, read, warnings);
-				return true;
-			}
-		}
-
-		static bool has_expansion(const parser::token& t)
-		{
-			const auto* function = t.as<parser::token::function>();
-			return t.expands() || (function && (function->name->expands() || std::ranges::any_of(function->args, &parser::token::expands)));
-		}
-
-		/// Takes one of the headers an expansion stands for.
-		template <class D>
-		static bool match_choice(const detail::header_choice& choice, const detail::sides& sides, entry& read, std::vector<diagnostic>& warnings)
-		{
-			using header_type = typename D::header_type;
-			using traits = detail::header_traits<header_type>;
-			if constexpr (traits::form == 0) {
-				return false;
-			} else {
-				const std::span<const parser::token> header{ &choice.name, 1 };
-				if constexpr (traits::form == 1) {
-					if (choice.arguments || !detail::is_keyword(header, traits::name))
-						return false;
-				} else {
-					if (!choice.arguments || !detail::is_call(header, traits::name))
-						return false;
-				}
-
-				if constexpr (!D::repeats) {
-					throw diagnostic::syntax_not_repeatable(traits::name, choice.name.loc());
-				} else {
-					if constexpr (traits::form == 1)
-						fill<D>({}, sides, read, warnings);
-					else
-						fill<D>(*choice.arguments, sides, read, warnings);
-					return true;
-				}
-			}
-		}
-
-		template <class D>
-		static void fill(typename D::header_type::value_type header, const detail::sides& sides, entry& read, std::vector<diagnostic>& warnings)
-		{
-			read.content = declared<D>{ std::move(header), detail::body_reader<typename D::body_type>::read(sides.body, sides.end, Modifiers::table, warnings) };
-		}
-
-		template <class D>
-		static void add_name(std::vector<std::string_view>& keywords, std::vector<std::string_view>& calls)
-		{
-			using traits = detail::header_traits<typename D::header_type>;
-			if constexpr (traits::form == 1)
-				keywords.push_back(traits::name);
-			else if constexpr (traits::form == 2)
-				calls.push_back(traits::name);
-		}
-
-		/// Reads the declaration if `D` takes its header. The first pass takes only keywords.
-		template <class D, bool Keywords>
-		static bool match(const detail::sides& sides, entry& read, std::vector<diagnostic>& warnings)
-		{
-			using header_type = typename D::header_type;
-			using traits = detail::header_traits<header_type>;
-			if constexpr ((traits::form == 1) != Keywords) {
-				return false;
-			} else {
-				std::optional<typename header_type::value_type> header;
-				if constexpr (traits::form == 1) {
-					if (detail::is_keyword(sides.header, traits::name))
-						header.emplace();
-				} else if constexpr (traits::form == 2) {
-					header = detail::call_arguments(sides.header, traits::name, Modifiers::table);
-				} else {
-					header = read_custom(header_type{}, sides.header);
-				}
-
-				if (!header)
-					return false;
-				fill<D>(std::move(*header), sides, read, warnings);
-				return true;
-			}
-		}
-
-		template <auto Read>
-		static auto read_custom(header::custom<Read>, std::span<const parser::token> tokens)
-		{
-			return Read(tokens);
-		}
-
-		static constexpr bool unique_headers()
-		{
-			constexpr std::array<int, sizeof...(Declarations)>              forms{ detail::header_traits<typename Declarations::header_type>::form... };
-			constexpr std::array<std::string_view, sizeof...(Declarations)> names{ detail::header_traits<typename Declarations::header_type>::name... };
-			for (std::size_t i = 0; i < forms.size(); ++i) {
-				for (std::size_t j = i + 1; j < forms.size(); ++j) {
-					if (forms[i] != 0 && forms[i] == forms[j] && utils::iequals(names[i], names[j]))
-						return false;
-				}
-			}
-			return true;
-		}
-
-		static_assert(unique_headers(), "two declarations have the same header");
-	};
-
-	/// The stage of a mod's declarations: `syntax<...>` without modifiers, `syntax<...>::with<modifiers<...>>` with them.
-	template <class... Declarations>
-	struct syntax : syntax_stage<modifiers<>, Declarations...>
-	{
-		template <class Modifiers>
-		using with = syntax_stage<Modifiers, Declarations...>;
-	};
 }

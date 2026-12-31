@@ -33,29 +33,6 @@ namespace protospid::detail
 		return { header, body, after(body.empty() ? *assign : body.back()) };
 	}
 
-	bool is_keyword(std::span<const parser::token> header, std::string_view name)
-	{
-		if (header.size() != 1)
-			return false;
-		const auto* word = header.front().as<token::word>();
-		return word && !word->quoted && utils::iequals(word->text, name);
-	}
-
-	bool is_call(std::span<const parser::token> header, std::string_view name)
-	{
-		if (header.size() != 1 || !header.front().is<token::function>())
-			return false;
-		const auto* word = name_of(header.front());
-		return word && utils::iequals(word->text, name);
-	}
-
-	std::optional<std::vector<argument>> call_arguments(std::span<const parser::token> header, std::string_view name, std::span<const modifier_info> modifiers)
-	{
-		if (!is_call(header, name))
-			return std::nullopt;
-		return read_arguments(header.front(), modifiers);
-	}
-
 	void reject_header(std::span<const parser::token> header, std::span<const std::string_view> keywords, std::span<const std::string_view> calls)
 	{
 		const token& first = header.front();

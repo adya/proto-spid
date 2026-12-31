@@ -1,6 +1,6 @@
 #include "helpers.h"
 
-#include "protospid/syntax.h"
+#include "protospid/resolver/resolver.h"
 
 #include <testing/testing.h>
 
@@ -56,60 +56,49 @@ namespace
 
 	static_assert(std::same_as<function<"Pair", pair>::parameter_types, type_list<form*, skill>>);
 
-	enum class key
-	{
-		condition,
-		terms,
-		value,
-		items,
-		on,
-		on_call,
-		numbered,
-		raw,
-		many,
-		many_call
-	};
-
-	/// A header `%<number>`.
-	std::optional<std::int64_t> numbered_header(std::span<const parser::token> tokens)
-	{
-		if (tokens.size() != 2 || !tokens[0].is_symbol(lexer::token::percent))
-			return std::nullopt;
-		const auto* n = tokens[1].as<parser::token::number>();
-		return n ? std::optional{ std::get<std::int64_t>(n->value) } : std::nullopt;
-	}
-
-	std::size_t count_tokens(std::span<const parser::token> tokens, location)
-	{
-		return tokens.size();
-	}
-
-	using test_syntax = syntax<
-		declaration<key::condition, header::keyword<"If">, body::expression<test_functions>>,
-		declaration<key::terms, header::keyword<"Terms">, body::expression<test_functions, terms::allowed>>,
-		declaration<key::value, header::keyword<"Value">, body::value>,
-		declaration<key::items, header::keyword<"Items">, body::list>,
-		declaration<key::on, header::keyword<"On">, body::value>,
-		declaration<key::on_call, header::call<"On">, body::list>,
-		declaration<key::numbered, header::custom<numbered_header>, body::value>,
-		declaration<key::raw, header::keyword<"Raw">, body::custom<count_tokens>>,
-		declaration<key::many, header::keyword<"Many">, body::list>::repeatable,
-		declaration<key::many_call, header::call<"Many">, body::list>::repeatable>::with<test_modifiers>;
-
 	struct read
 	{
 		std::shared_ptr<const std::string> source;
 		std::vector<diagnostic>            diagnostics;
-		test_syntax::output                out;
+		parser::output                     out;
+
+		std::vector<syntax_tree>           conditions{};
+		std::vector<term>                  values{};
+		std::vector<std::vector<term>>     lists{};
 	};
 
+	/// Reads the body of every declaration the way its header says: `If` and `Terms` are conditions, `Value` a term, `Items` a list.
 	read parse(std::string text)
 	{
-		auto         source = std::make_shared<const std::string>(std::move(text));
+		read r{ std::make_shared<const std::string>(std::move(text)), {}, {} };
+
 		file_report  report;
 		file_context context{ report };
-		auto         out = test_syntax{}(protospid::parser{}(lex(*source), context), context);
-		return { source, std::move(report.diagnostics), std::move(out) };
+		r.out = protospid::parser{}(lex(*r.source), context);
+
+		std::vector<diagnostic> warnings;
+		for (const auto& item : r.out.items) {
+			if (item.malformed || item.is_annotation())
+				continue;
+			const auto sides = detail::split(item);
+			const auto name = detail::head_of(sides.header).name;
+			try {
+				if (name == "If" || name == "Terms") {
+					const auto plain = name == "If" ? terms::forbidden : terms::allowed;
+					r.conditions.push_back(detail::read_expression(sides.body, sides.end, test_functions::table, test_modifiers::table, plain, warnings));
+				} else if (name == "Value") {
+					r.values.push_back(detail::read_value(sides.body, sides.end, test_modifiers::table));
+				} else {
+					r.lists.push_back(detail::read_list(sides.body, sides.end, test_modifiers::table));
+				}
+			} catch (const diagnostic& error) {
+				context.report(error);
+			}
+		}
+		for (auto& warning : warnings)
+			context.report(std::move(warning));
+		r.diagnostics = std::move(report.diagnostics);
+		return r;
 	}
 
 	codes codes_of(const read& r)
@@ -120,33 +109,28 @@ namespace
 		return result;
 	}
 
-	/// The first entry, which has to be a declaration of kind `K` without errors.
-	template <key K>
-	auto first_of(const read& r)
-	{
-		// The content lists an annotation, a rejected entry, then the declarations in the order of `key`.
-		using kind = std::variant_alternative_t<static_cast<std::size_t>(K) + 2, decltype(test_syntax::entry::content)>;
-
-		REQUIRE(codes_of(r) == codes{});
-		REQUIRE(!r.out.entries.empty());
-		const auto* found = std::get_if<kind>(&r.out.entries[0].content);
-		REQUIRE(found != nullptr);
-		return *found;
-	}
-
 	/// The first condition of a text without errors.
 	syntax_tree condition_of(const read& r)
 	{
 		REQUIRE(codes_of(r) == codes{});
-		REQUIRE(!r.out.entries.empty());
-		if (const auto* found = std::get_if<declared<declaration<key::condition, header::keyword<"If">, body::expression<test_functions>>>>(&r.out.entries[0].content))
-			return found->body;
-		return first_of<key::terms>(r).body;
+		REQUIRE(!r.conditions.empty());
+		return r.conditions.front();
 	}
 
 	term value_of(std::string_view text)
 	{
-		return first_of<key::value>(parse(std::string{ text })).body;
+		const auto r = parse(std::string{ text });
+		REQUIRE(codes_of(r) == codes{});
+		REQUIRE(r.values.size() == 1);
+		return r.values.front();
+	}
+
+	std::vector<term> items_of(std::string_view text)
+	{
+		const auto r = parse(std::string{ text });
+		REQUIRE(codes_of(r) == codes{});
+		REQUIRE(r.lists.size() == 1);
+		return r.lists.front();
 	}
 
 	std::string text_of(const term& t)
@@ -194,7 +178,7 @@ namespace
 	/// The tree of `If = source`.
 	std::string tree(std::string_view source)
 	{
-		return dump(first_of<key::condition>(parse("If = " + std::string{ source })).body);
+		return dump(condition_of(parse("If = " + std::string{ source })));
 	}
 
 	codes errors(std::string_view source)
@@ -229,9 +213,8 @@ TEST(a_not_of_a_comparison_without_brackets_is_warned_about)
 		INFO("text: {}", text);
 		const auto r = parse(text);
 		CHECK(codes_of(r) == codes{ code::syntax_unbracketed_not });
-		const auto* found = std::get_if<declared<declaration<key::condition, header::keyword<"If">, body::expression<test_functions>>>>(&r.out.entries[0].content);
-		REQUIRE(found != nullptr);
-		CHECK(found->body.kind == expression_op::negate);
+		REQUIRE(r.conditions.size() == 1);
+		CHECK(r.conditions.front().kind == expression_op::negate);
 	}
 	for (const auto* text : { "If = -(Level() > 5)", "If = -Has(A)", "If = -(Has(A)) & Level() > 5", "If = -(Level()) > 5" }) {
 		INFO("text: {}", text);
@@ -348,8 +331,8 @@ TEST(an_argument_may_be_qualified)
 TEST(a_call_knows_its_function_and_where_it_is)
 {
 	const auto  r = parse("If = Pair(A, B)");
-	const auto  found = first_of<key::condition>(r);
-	const auto* c = found.body.as<call_node>();
+	const auto  found = condition_of(r);
+	const auto* c = found.as<call_node>();
 	REQUIRE(c != nullptr);
 	REQUIRE(test_functions::table[c->function].parameters == 2);
 	REQUIRE(c->loc.col() == 6);
@@ -357,13 +340,13 @@ TEST(a_call_knows_its_function_and_where_it_is)
 
 TEST(a_tree_outlives_its_source)
 {
-	auto found = first_of<key::condition>(parse("If = Has(Armsman)"));
-	REQUIRE(dump(found.body) == "Has?(Armsman)");
+	auto found = condition_of(parse("If = Has(Armsman)"));
+	REQUIRE(dump(found) == "Has?(Armsman)");
 }
 
 TEST(plain_terms_are_conditions_only_where_allowed)
 {
-	REQUIRE(dump(first_of<key::terms>(parse("Terms = *Guard* & -0x800 & 'Level'")).body) == "all[*Guard* not[0x800] 'Level']");
+	REQUIRE(dump(condition_of(parse("Terms = *Guard* & -0x800 & 'Level'"))) == "all[*Guard* not[0x800] 'Level']");
 	REQUIRE(condition_errors("Guard") == codes{ code::syntax_not_a_condition });
 	REQUIRE(condition_errors("Level") == codes{ code::syntax_bare_function });
 }
@@ -372,7 +355,7 @@ TEST(a_plain_term_that_names_a_function_is_warned_about)
 {
 	const auto r = parse("Terms = Level");
 	REQUIRE(codes_of(r) == codes{ code::syntax_ambiguous_term });
-	REQUIRE(std::holds_alternative<declared<declaration<key::terms, header::keyword<"Terms">, body::expression<test_functions, terms::allowed>>>>(r.out.entries[0].content));
+	REQUIRE(r.conditions.size() == 1);
 }
 
 TEST(expression_errors)
@@ -405,9 +388,7 @@ TEST(a_declaration_reports_its_first_error_and_the_next_ones_are_read)
 {
 	const auto r = parse("If = Nope(A) & Other(B)\nValue = X");
 	REQUIRE(codes_of(r) == codes{ code::syntax_unknown_function });
-	REQUIRE(r.out.entries.size() == 2);
-	REQUIRE(std::holds_alternative<rejected>(r.out.entries[0].content));
-	REQUIRE_FALSE(std::holds_alternative<rejected>(r.out.entries[1].content));
+	REQUIRE(r.values.size() == 1);
 }
 
 TEST(a_missing_operand_at_the_end_is_located_after_the_body)
@@ -417,22 +398,13 @@ TEST(a_missing_operand_at_the_end_is_located_after_the_body)
 	REQUIRE(r.diagnostics[0].location.col() == 14);
 }
 
-// ------------------------------------------------------------- declarations
-
-TEST(annotations_and_malformed_items_keep_their_place)
-{
-	const auto r = parse("[a]\nValue = ^\nValue = 1");
-	REQUIRE(r.out.entries.size() == 3);
-	REQUIRE(std::holds_alternative<annotation>(r.out.entries[0].content));
-	REQUIRE(std::holds_alternative<rejected>(r.out.entries[1].content));
-	REQUIRE(r.out.entries[2].item == 2);
-}
+// ------------------------------------------------------------- values
 
 TEST(values_and_lists)
 {
-	REQUIRE(first_of<key::value>(parse("value = 0x1~Mod.esp")).body.text == "0x1~Mod.esp");
+	REQUIRE(value_of("Value = 0x1~Mod.esp").text == "0x1~Mod.esp");
 
-	const auto items = first_of<key::items>(parse("Items = A, *B*, 3")).body;
+	const auto items = items_of("Items = A, *B*, 3");
 	REQUIRE(items.size() == 3);
 	REQUIRE(test_modifiers::before(items[1], mark::wildcard));
 	REQUIRE(test_modifiers::after(items[1], mark::wildcard));
@@ -443,32 +415,6 @@ TEST(values_and_lists)
 	REQUIRE(errors("Items = A,") == codes{ code::syntax_empty_item });
 	REQUIRE(errors("Items = A,,B") == codes{ code::syntax_empty_item });
 	REQUIRE(errors("Items = A B") == codes{ code::syntax_unexpected });
-}
-
-TEST(a_name_can_be_both_a_keyword_and_a_call)
-{
-	REQUIRE(first_of<key::on>(parse("On = A")).body.text == "A");
-
-	const auto found = first_of<key::on_call>(parse("On(x, g:y) = A, B"));
-	REQUIRE(found.header.size() == 2);
-	REQUIRE(found.header[1].size() == 2);
-	REQUIRE(found.body.size() == 2);
-}
-
-TEST(custom_headers_and_bodies)
-{
-	REQUIRE(first_of<key::numbered>(parse("%5 = A")).header == 5);
-	REQUIRE(first_of<key::raw>(parse("Raw = a, b & c")).body == 5);
-}
-
-TEST(header_errors)
-{
-	REQUIRE(errors("Nope = 1") == codes{ code::syntax_unknown_declaration });
-	REQUIRE(errors("Nope(x) = 1") == codes{ code::syntax_unknown_declaration });
-	REQUIRE(errors("Value(x) = 1") == codes{ code::syntax_wrong_header });
-	REQUIRE(errors("Value x = 1") == codes{ code::syntax_unexpected });
-	REQUIRE(errors("\"Value\" = 1") == codes{ code::syntax_unexpected });
-	REQUIRE(errors(", = 1") == codes{ code::syntax_unexpected });
 }
 
 // ------------------------------------------------------------- expansions
@@ -494,12 +440,12 @@ TEST(an_expansion_in_a_name_builds_names)
 
 TEST(expansions_of_plain_terms)
 {
-	REQUIRE(dump(first_of<key::terms>(parse("Terms = {A, B} & C")).body) == "all[each[any[A B] $0] C]");
+	REQUIRE(dump(condition_of(parse("Terms = {A, B} & C"))) == "all[each[any[A B] $0] C]");
 }
 
 TEST(expansions_are_written_out_in_lists)
 {
-	const auto items = first_of<key::items>(parse("Items = {A, B}, T{1, 2}, {800, 0x801}~My.esp")).body;
+	const auto items = items_of("Items = {A, B}, T{1, 2}, {800, 0x801}~My.esp");
 	REQUIRE(items.size() == 6);
 	REQUIRE(items[3].text == "T2");
 	const auto* form = items[4].as<parser::token::form_ref>();
@@ -526,16 +472,6 @@ TEST(a_plugin_knows_where_it_is)
 	}
 }
 
-TEST(a_header_expansion_writes_several_declarations)
-{
-	const auto r = parse("{Many, Many} = A\nMa{ny}({x, y}) = B");
-	REQUIRE(codes_of(r) == codes{});
-	REQUIRE(r.out.entries.size() == 4);
-	REQUIRE(r.out.entries[0].item == r.out.entries[1].item);
-	REQUIRE(r.out.entries[2].item == 1);
-	REQUIRE(r.out.entries[3].item == 1);
-}
-
 TEST(expansion_errors)
 {
 	REQUIRE(condition_errors("Has({})") == codes{ code::syntax_empty_expansion });
@@ -553,27 +489,18 @@ TEST(expansion_errors)
 	REQUIRE(condition_errors("Level() > {Has}") == codes{ code::syntax_bare_function });
 	REQUIRE(errors("Value = T{1, 2}") == codes{ code::syntax_expansion_not_allowed });
 	REQUIRE(errors("Items = {A & B}") == codes{ code::syntax_expansion_content });
-	REQUIRE(errors("{Value} = 1") == codes{ code::syntax_not_repeatable });
-	REQUIRE(errors("{Many, Nope} = A") == codes{ code::syntax_unknown_declaration });
-}
-
-TEST(a_declaration_with_a_bad_copy_is_rejected_whole)
-{
-	const auto r = parse("{Many, Value} = A");
-	REQUIRE(r.out.entries.size() == 1);
-	REQUIRE(std::holds_alternative<rejected>(r.out.entries[0].content));
 }
 
 // ------------------------------------------------------------- modifiers
 
 TEST(modifiers_are_recorded_on_terms)
 {
-	const auto items = first_of<key::items>(parse("Items = *A, 'B C'*, 23%!")).body;
+	const auto items = items_of("Items = *A, 'B C'*, 23%!");
 	REQUIRE(items.size() == 3);
 	REQUIRE(text_of(items[0]) == "*A");
 	REQUIRE(text_of(items[1]) == "'B C'*");
 	REQUIRE(text_of(items[2]) == "23%!");
-	REQUIRE(dump(first_of<key::terms>(parse("Terms = -23% & *A!")).body) == "all[-23% *A!]");
+	REQUIRE(dump(condition_of(parse("Terms = -23% & *A!"))) == "all[-23% *A!]");
 	REQUIRE(tree("Has(*A)") == "Has?(*A)");
 }
 
@@ -587,9 +514,9 @@ TEST(modifiers_on_an_expansion_go_on_every_value)
 {
 	REQUIRE(tree("Has(*{A, B}!)") == "each[any[*A! *B!] Has?($0)]");
 	REQUIRE(tree("Has(*Arm{1, 2})") == "each[any[*Arm1 *Arm2] Has?($0)]");
-	REQUIRE(dump(first_of<key::terms>(parse("Terms = {10, 20}%")).body) == "each[any[10% 20%] $0]");
+	REQUIRE(dump(condition_of(parse("Terms = {10, 20}%"))) == "each[any[10% 20%] $0]");
 
-	const auto items = first_of<key::items>(parse("Items = *{A, B*}, {800}~My.esp!")).body;
+	const auto items = items_of("Items = *{A, B*}, {800}~My.esp!");
 	REQUIRE(items.size() == 3);
 	REQUIRE(text_of(items[1]) == "*B*");
 	REQUIRE(test_modifiers::after(items[2], mark::finality));

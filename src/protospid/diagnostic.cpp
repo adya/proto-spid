@@ -390,6 +390,48 @@ diagnostic diagnostic::syntax_wrong_modifier(std::string_view reason, const prot
 	return { code::syntax_wrong_modifier, severity::error, std::string{ reason }, at };
 }
 
+diagnostic diagnostic::record_expected_primary(const protospid::lexer::location& at)
+{
+	return { code::record_expected_primary, severity::error,
+		"This line has no record: the line that starts one has to come first", at };
+}
+
+diagnostic diagnostic::record_duplicate_line(const protospid::lexer::location& at)
+{
+	return { code::record_duplicate_line, severity::error,
+		"This is already set in this record", at };
+}
+
+diagnostic diagnostic::record_foreign_line(const protospid::lexer::location& at)
+{
+	return { code::record_foreign_line, severity::error,
+		"This line doesn't belong to this record", at };
+}
+
+diagnostic diagnostic::record_exclusive_line(const protospid::lexer::location& at)
+{
+	return { code::record_exclusive_line, severity::error,
+		"This can't be used together with a line before it", at };
+}
+
+diagnostic diagnostic::record_unknown_annotation(std::string_view text, const protospid::lexer::location& at)
+{
+	return { code::record_unknown_annotation, severity::error,
+		std::format("Unknown annotation '{}'", text), at };
+}
+
+diagnostic diagnostic::record_missing_value(std::string message, const protospid::lexer::location& at)
+{
+	return { code::record_missing_value, severity::error,
+		std::move(message), at };
+}
+
+diagnostic diagnostic::record_invalid_value(std::string message, const protospid::lexer::location& at)
+{
+	return { code::record_invalid_value, severity::error,
+		std::move(message), at };
+}
+
 namespace protospid
 {
 	namespace
